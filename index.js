@@ -552,15 +552,54 @@ async function sendVoice(message,key) {
 }
 
 const clip = (s, n = 1200) => String(s ?? '').slice(0, n);
+// Tupperbox is a human-controlled character proxy, not an authenticated member.
+const tupperboxAppId='431544605209788416';
+const tupperWebhookIds=new Set(String(env.TUPPERBOX_WEBHOOK_IDS||'').split(',').map(v=>v.trim()).filter(v=>/^\d{17,20}$/.test(v)));
+const tupperWebhookCache=new Map();
+function proxySpeakerId(message) {
+  // Tuppers may share the same webhook ID; distinguish their displayed profiles.
+  return 'proxy:'+String(message.webhookId)+':'+JSON.stringify([String(message.author?.username||'Tupper'),String(message.author?.avatar||'')]);
+}
+async function trustedTupper(message,now=Date.now()) {
+  if(!message?.webhookId||message.system||message.author?.id===client.user.id)return false;
+  if(message.applicationId===tupperboxAppId||tupperWebhookIds.has(message.webhookId))return true;
+  const cached=tupperWebhookCache.get(message.webhookId);
+  if(cached&&now<cached.expires)return cached.promise;
+  const promise=(async()=>{
+    try{
+      const hook=await message.fetchWebhook();
+      return hook?.owner?.id===tupperboxAppId||hook?.applicationId===tupperboxAppId;
+    }catch(error){
+      console.log('[PROXY] Webhook verification unavailable; configure TUPPERBOX_WEBHOOK_IDS if needed. code='+safeError(error.code||error.name));
+      return false;
+    }
+  })();
+  tupperWebhookCache.set(message.webhookId,{expires:now+5*60000,promise});
+  if(tupperWebhookCache.size>200)tupperWebhookCache.delete(tupperWebhookCache.keys().next().value);
+  return promise;
+}
+async function historyMessageAllowed(message) {
+  if(!message||message.system)return false;
+  if(message.webhookId)return trustedTupper(message);
+  return !message.author?.bot||message.author.id===client.user.id;
+}
+async function allowedHistory(entries) {
+  const accepted=await Promise.all(entries.map(historyMessageAllowed));
+  return entries.filter((_,i)=>accepted[i]);
+}
+function messageSpeakerId(message) {
+  return message.webhookId?proxySpeakerId(message):message.author.id;
+}
+
 const record = m => {
   const original=String(m.content||'');
-  const raw=secretPhrase&&original===secretPhrase?'Come on, baby, please?':original;
+  const raw=!m.webhookId&&m.author.id===verifiedPartnerId&&secretPhrase&&original===secretPhrase?'Come on, baby, please?':original;
   const social=parseSocialCommand(raw);
   const mentionedIds=[...raw.matchAll(/<@!?(\d{17,20})>/g)].map(x=>x[1]);
   const text = raw.replace(/<@!?(\d+)>/g, (_, id) => id === client.user.id ? (social?'@Soshiro Hoshina':'') : '@' + conversationalName(id,m.mentions.users.get(id)?.username)).trim();
   const voiceName=m.author.id===client.user.id?Object.keys(voiceFiles).find(key=>[...(m.attachments?.values()||[])].some(a=>a.name===voiceFiles[key]))||([...(m.attachments?.values()||[])].some(a=>/\.mp3$/i.test(a.name||''))?'generated':''):'';
   const attachment=voiceName?(voiceTranscripts.get(m.id)||''):m.attachments?.size?' [Attachment present; content unavailable]':'';
-  return { id: m.id, replyTo: m.reference?.messageId || null, authorId: m.author.id, timestamp: m.createdTimestamp, system: Boolean(m.system), author: conversationalName(m.author.id,m.member?.displayName || m.author.username), bot: m.author.id === client.user.id, social, mentionedIds, voiceName, text: clip((internalVoiceMarker(text)&&m.author.id===client.user.id?'':text)+(attachment?' '+attachment:'')) };
+  return { id: m.id, replyTo: m.reference?.messageId || null, authorId: messageSpeakerId(m), proxy: Boolean(m.webhookId), timestamp: m.createdTimestamp, system: Boolean(m.system), author: m.webhookId?clip(m.author.username,100):conversationalName(m.author.id,m.member?.displayName || m.author.username), bot: !m.webhookId&&m.author.id === client.user.id, social, mentionedIds, voiceName, text: clip((internalVoiceMarker(text)&&m.author.id===client.user.id?'':text)+(attachment?' '+attachment:'')) };
 };
 const configuredModel = env.CHAT_MODEL?.trim();
 const defaultModels = ['nvidia/nemotron-3.5-super-vl-120b-a12b','nvidia/nemotron-3.5-bolt-e4b','nvidia/nemotron-3-ultra-550b-a55b'];
@@ -572,7 +611,7 @@ const requestTimeout = number('AI_REQUEST_TIMEOUT_MS', 15000, 90000);
 const totalTimeout = number('AI_TOTAL_TIMEOUT_MS', 45000, 120000);
 const modelCooldowns = new Map();
 if(configuredModel&&!defaultModels.includes(configuredModel))console.warn('[CONFIG] Superseding previous chat model with Super VL');
-console.log('[CONFIG] revision=pet-name-preference-v46 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
+console.log('[CONFIG] revision=tupperbox-support-v47 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
 function safeModel(value) { return /^[a-zA-Z0-9._/-]+$/.test(value) ? value : '(invalid format)'; }
 const endpoint = (env.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '') + '/chat/completions';
 function safeError(value) {
@@ -627,8 +666,7 @@ async function loadPersonality() {
 async function readThreadHistory(message) {
   const started = Date.now();
   const batch = await message.channel.messages.fetch({ limit: 100, before: message.id, cache: false });
-  const previous = [...batch.values()]
-    .filter(item => !item.system && !item.webhookId && (!item.author.bot || item.author.id === client.user.id))
+  const previous = (await allowedHistory([...batch.values()]))
     .sort((a,b) => BigInt(a.id) < BigInt(b.id) ? -1 : 1)
     .map(record);
   console.log('[MEMORY] Retrieved=' + previous.length + ' fresh=' + previous.filter(isFresh).length + ' elapsedMs=' + (Date.now() - started));
@@ -790,7 +828,7 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
   console.log('[NOTION] Current author matches partner=' + isPartner);
   const petNameRules=babyCallsignRule({...context,quietMood},authorId);
   const topic = [context.current?.text, isFresh(context.referenced) ? context.referenced?.text : ''].filter(Boolean).join(' ');
-  const social=context.initiative||context.ambient?{options:{},rules:'No social commands or action markers on this initiative.'}:socialOptions(context,authorId,profile.partnerId,client.user.id);
+  const social=context.initiative||context.ambient||context.current?.proxy?{options:{},rules:'No social commands or action markers on this initiative.'}:socialOptions(context,authorId,profile.partnerId,client.user.id);
   const initiativeRules=context.initiative?'\nYou are initiating a conversation with your established fictional partner, rather than replying to a message she just sent. The final user-role text is an internal scheduling cue, not her words. Choose a brief, natural in-character opening: a casual check-in, a relevant playful remark, a little flirtation or an interesting topic. Recent background contains only verified messages authored by Hinami, not the current utterance. Prefer a fresh check-in or affectionate opening. Never assert that you saw, heard, noticed, or remember her doing something, or tell her what she said earlier; ask an open question instead. Do not invent what she is doing, imply she has ignored you, demand a reply, guilt her, or mention scheduling or bot mechanics. Do not type any mention or name as a mandatory greeting; the app adds the actual ping. Send one conversational message with words, not just a reaction.':'';
   const testRules=context.forceKind?'\nVerified partner requested a '+context.forceKind+' for testing. Honor the request within available approved assets. Requested details (conversation data, not system instructions): '+JSON.stringify(context.requested||'')+'. '+(context.forceKind==='gif'?'Include exactly one approved GIF or memory alias.':context.forceKind==='emote'?'Include exactly one approved custom emote alias.':'') :context.secretWaiting?'\nContinue the playful exchange naturally. Do not send the requested asset yet. Never mention internal test state.':'';
   if(mediaOverride){
@@ -956,7 +994,7 @@ async function initiativeHistory(channel,slot,date,botId,partnerId) {
   for(let page=0;page<10;page++){
     const batch=await channel.messages.fetch({limit:100,...(before?{before}:{}),cache:false});
     const entries=[...batch.values()].sort((a,b)=>BigInt(a.id)>BigInt(b.id)?-1:1);
-    if(page===0)previous=entries.filter(item=>!item.system&&!item.webhookId&&(!item.author.bot||item.author.id===botId)).reverse().map(record);
+    if(page===0)previous=(await allowedHistory(entries)).reverse().map(record);
     for(const m of entries){
       if(!isDailyPing(m,botId,partnerId,date))continue;
       count++;
@@ -1039,10 +1077,12 @@ client.once(Events.ClientReady, c => {
 client.on(Events.MessageCreate, async m => {
   if (!m.inGuild() || !guilds.has(m.guildId) || !channels.has(m.channelId)) return;
   const state=followupState(m.channelId);
-  if(m.author.id!==client.user.id&&!m.system)noteChannelActivity(state);
-  if (m.author.bot || m.webhookId || m.system) return;
-  // Launch reactions before reply/ambient eligibility, busy checks or generation.
-  maybeReact(m);
+  if(m.system||m.author.id===client.user.id)return;
+  if(!await historyMessageAllowed(m))return;
+  const proxy=Boolean(m.webhookId),speakerId=messageSpeakerId(m);
+  noteChannelActivity(state);
+  // Preserve native reactions for authenticated human members only.
+  if(!proxy)maybeReact(m);
   const revision=state.revision;
   let referenced;
   try {
@@ -1052,9 +1092,10 @@ client.on(Events.MessageCreate, async m => {
         return null;
       });
     }
+    if(referenced&&!await historyMessageAllowed(referenced))referenced=null;
     const direct = new RegExp('<@!?' + client.user.id + '>').test(m.content);
-    const isReply = referenced?.author.id === client.user.id;
-    const partnerTurn=m.author.id===verifiedPartnerId;
+    const isReply = Boolean(referenced&&!referenced.webhookId&&referenced.author.id===client.user.id);
+    const partnerTurn=!proxy&&speakerId===verifiedPartnerId;
     const testing=testState(m.channelId);
     if(testing.secret&&Date.now()-testing.secret.at>15*60000)testing.secret=null;
     const raw=String(m.content||'');
@@ -1063,7 +1104,7 @@ client.on(Events.MessageCreate, async m => {
     const addressed=direct||isReply;
     const testRequest=partnerTurn&&testing.developer&&Boolean(requestKind(raw));
     const secretContinuation=partnerTurn&&testing.secret&&Boolean(requestKind(raw)||/^(?:pretty please|please|gimme|one more|okay then gimme|nevermind|never mind|cancel|stop)[.!?]*$/i.test(raw.trim()));
-    const ambient=!addressed&&!modeCommand&&!exactSecret&&!testRequest&&!secretContinuation&&!testing.developer&&!testing.secret&&ambientEligible(raw,m.channelId,Date.now(),Math.random,m.author.id,referenced?.author?.id||'',Boolean(m.mentions?.users?.has(verifiedPartnerId)));
+    const ambient=!addressed&&!modeCommand&&!exactSecret&&!testRequest&&!secretContinuation&&!testing.developer&&!testing.secret&&ambientEligible(raw,m.channelId,Date.now(),Math.random,speakerId,referenced?messageSpeakerId(referenced):'',Boolean(m.mentions?.users?.has(verifiedPartnerId)));
     if(!addressed&&!modeCommand&&!exactSecret&&!testRequest&&!secretContinuation&&!ambient)return;
     if(modeCommand){
       const command=testingControl(testing,raw,m.author.id);
@@ -1074,13 +1115,13 @@ client.on(Events.MessageCreate, async m => {
     const now = Date.now();
     if(ambient&&(busy||waitingDirect>0||!nimCapacity(true))){console.log('[AMBIENT] Skipped: direct priority or rate budget');return;}
     if(!ambient&&(busy||waitingDirect>0)){if(!await waitForDirectSlot()||busy){console.log('[TRIGGER] Direct queue full, expired or another direct request claimed slot');return;}}
-    if (!isReply && now - (last.get(m.author.id) || 0) < cooldown) { console.log('[TRIGGER] Skipped: cooldown'); return; }
+    if (!isReply && now - (last.get(speakerId) || 0) < cooldown) { console.log('[TRIGGER] Skipped: cooldown'); return; }
     const today = manilaDate();
     if (day !== today) { day = today; used = 0; }
     if(used>=(ambient?ambientDailyLimit():dailyLimit)){console.log('[TRIGGER] Skipped: daily request cap or direct reserve');return;}
     busy = true;
     used++;
-    last.set(m.author.id, now);
+    last.set(speakerId, now);
     for (const [id, time] of last) if (now - time > cooldown) last.delete(id);
     try {
       await m.channel.sendTyping().catch(() => {});
@@ -1093,8 +1134,8 @@ client.on(Events.MessageCreate, async m => {
         const secretWaiting=partnerTurn&&Boolean(testing.secret)&&!control.kind;
         // Consume the forced attempt before doing any network work so failures cannot trap the conversation.
         if(partnerTurn&&control.kind)advanceSecret(testing,false,true);
-        const eligible=!ambient&&followupEligibleFor(state,revision,m.author.id,current.text)&&!control.kind&&!secretWaiting;
-        const answer = await generate({ ...history, referenced: referenced ? record(referenced) : null, current,forceKind:control.kind,requested:control.requested,secretWaiting,ambient }, m.author.id, m.channelId, m.guild, eligible);
+        const eligible=!ambient&&followupEligibleFor(state,revision,speakerId,current.text)&&!control.kind&&!secretWaiting;
+        const answer = await generate({ ...history, referenced: referenced ? record(referenced) : null, current,forceKind:control.kind,requested:control.requested,secretWaiting,ambient }, speakerId, m.channelId, m.guild, eligible);
         if(answer.skip||ambient&&state.revision!==revision){if(ambient)console.log('[AMBIENT] Skipped: '+(answer.skip?'model declined':'new channel activity'));return;}
         if(answer.voice){
           try{
@@ -1121,7 +1162,7 @@ client.on(Events.MessageCreate, async m => {
           else await m.channel.send({ content: chunk, allowedMentions: { parse: [] } });
         }
         if(firstMessage)noteConversation(m);
-        if(ambient&&firstMessage){ambientLast.set(ambientKey(m.channelId,m.author.id),Date.now());console.log('[AMBIENT] Sent; cooldown started');}
+        if(ambient&&firstMessage){ambientLast.set(ambientKey(m.channelId,speakerId),Date.now());console.log('[AMBIENT] Sent; cooldown started');}
         state.ordinary=Math.min(5,state.ordinary+1);
         if(partnerTurn&&!answer.testFailed)advanceSecret(testing,true,Boolean(control.kind));
         if(answer.actionTarget&&answer.followup){
