@@ -1,6 +1,6 @@
 import { Client, GatewayIntentBits, Events } from 'discord.js';
 import { readFile, readdir } from 'node:fs/promises';
-import { partnerBanter, buildPrompt, conversation, clean, recycled, isFresh, HISTORY_CUTOFF, allowEmotes, renderApprovedEmotes, EMOTE_GUIDE, GIF_GUIDE, MEMORY_GUIDE, leakedOutput, wrongPartnerAddress, transcriptOutput, isEcho } from './dialogue.js';
+import { partnerBanter, buildPrompt, conversation, clean, recycled, isFresh, HISTORY_CUTOFF, allowEmotes, renderApprovedEmotes, EMOTE_GUIDE, GIF_GUIDE, MEMORY_GUIDE, leakedOutput, wrongPartnerAddress, transcriptOutput, isEcho, stockPunchline } from './dialogue.js';
 
 const env = process.env;
 // Explicitly verified by the owner; Discord snowflakes remain strings.
@@ -655,7 +655,7 @@ const requestTimeout = number('AI_REQUEST_TIMEOUT_MS', 15000, 90000);
 const totalTimeout = number('AI_TOTAL_TIMEOUT_MS', 45000, 120000);
 const modelCooldowns = new Map();
 if(configuredModel&&!defaultModels.includes(configuredModel))console.warn('[CONFIG] Superseding previous chat model with Super VL');
-console.log('[CONFIG] revision=vision-attachments-v48 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
+console.log('[CONFIG] revision-natural-conversation-v49 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
 function safeModel(value) { return /^[a-zA-Z0-9._/-]+$/.test(value) ? value : '(invalid format)'; }
 const endpoint = (env.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '') + '/chat/completions';
 function safeError(value) {
@@ -848,6 +848,17 @@ function babyCallsignRule(context,authorId,random=Math.random) {
   return '\nPET NAME PREFERENCE (minor relationship headcanon): Hoshina appreciates Hinami’s affection but finds baby a little too cutesy and prefers his usual name or nicknames. In this playful exchange a brief amused protest, dry comeback or mild mock embarrassment may fit, especially if she repeats it in front of friends. Then engage with her actual topic. Do not act offended, insecure or genuinely angry, demand she stop, shame her, reject her affection, lecture or repeatedly complain. Never introduce this topic unprompted or turn it into a catchphrase. Ignore a literal infant, quotations or another addressee. Apply the same subtlety in text and voice.';
 }
 
+// Prefer a natural reply over a removable caption-style joke. Never turn
+// a style preference into an empty response or an additional API request.
+function conversationalTrim(value) {
+  const text=String(value||'');
+  if(!stockPunchline(text))return text;
+  const parts=[...new Intl.Segmenter('en',{granularity:'sentence'}).segment(text)].map(x=>x.segment.trim()).filter(Boolean);
+  const kept=parts.filter(part=>!stockPunchline(part));
+  // Only remove standalone stock punchlines when another actual thought remains.
+  return kept.some(part=>/[\p{L}\p{N}]/u.test(part)&&part.split(/\s+/).length>=4)?kept.join(' '):text;
+}
+
 async function generate(context, authorId, channelId, guild, followupEligible=false) {
   const vision=visionInputs(context);
   const acknowledgment=context.initiative||context.forceKind||context.secretWaiting||vision.present?null:barePingReply(context);
@@ -900,7 +911,7 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
     const messages = conversation(system+timeContext+followupInstruction(followupEligible&&!voiceRequested&&!context.forceKind&&!context.secretWaiting&&!context.ambient,isPartner), context);
     if(voiceRequested)messages[0].content+='\nFINAL OUTPUT FORMAT OVERRIDE: Generate an actual audio script, not a Discord chat reply. '+voiceDirections;
     if(context.ambient)messages[0].content+='\n'+ambientRules;
-    messages[0].content+=speakerAttributionRules+petNameRules;
+    messages[0].content+=speakerAttributionRules+petNameRules+'\nFINAL CHAT STYLE: Natural conversation comes first. Do not force a punchline, comparison, exaggerated metaphor or teasing remark. A plain relevant response is enough. If somebody likes or defends something, acknowledge it and move on instead of repeatedly mocking it. Keep Hoshina’s own opinions and wit; do not imitate generic internet captions or stock AI constructions. If an optional second message adds no new thought, omit it. Apply this equally to image replies and voice scripts.';
     if(Object.hasOwn(familiarMemberNames,authorId))messages[0].content+='\nThe verified current member is '+familiarMemberNames[authorId]+'. Use that familiar name when a name is naturally needed, not their Discord username or display name. They are a familiar server member, not your romantic partner. Existing social action permissions still apply.';
     if(context.initiative){messages[0].content+='\nFINAL INITIATIVE RULE: The recipient is Hinami, but no person just spoke. The final user message is an internal scheduling cue, not chat from her. Do not make historical claims about her actions or words. Ask a neutral question or express your own affection instead.';}
     const promptChars=messages.reduce((n,m)=>n+m.content.length,0);
@@ -950,7 +961,7 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
     }
     const valid=(raw,ctx,truncated=false)=>{
       if(!raw||internalVoiceMarker(raw)||rawSocialOutput(raw)||leakedOutput(raw,messages[0]?.content||'')||sceneLeak(raw)||transcriptOutput(raw,ctx))return '';
-      const rendered=renderApprovedEmotes(clean(raw,truncated),ctx);
+      const rendered=renderApprovedEmotes(ctx.forceKind?clean(raw,truncated):conversationalTrim(clean(raw,truncated)),ctx);
       if(!rendered||recycled(rendered,ctx)||(isPartner&&wrongPartnerAddress(rendered)))return '';
       return rendered;
     };
@@ -961,7 +972,7 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
     }
     // Preserve the normal media permission/cooldown. If the first message used
     // a reaction, render the optional second message as text only.
-    const primaryPlain=renderApprovedEmotes(clean(separated.primary,separated.primaryTruncated),{...context,mediaDisabled:true});
+    const primaryPlain=renderApprovedEmotes(context.forceKind?clean(separated.primary,separated.primaryTruncated):conversationalTrim(clean(separated.primary,separated.primaryTruncated)),{...context,mediaDisabled:true});
     const usedMedia=primary!==primaryPlain;
     if(context.forceKind==='gif'&&!Object.values({...GIF_GUIDE,...MEMORY_GUIDE}).some(item=>primary.split(/\s+/).includes(item.url)))return null;
     if(context.forceKind==='emote'&&!Object.values(context.emotes).some(tag=>primary.includes(tag)))return null;
@@ -969,7 +980,7 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
     if(separated.followup){
       const followCtx={...context,mediaDisabled:context.mediaDisabled||usedMedia};
       const candidate=valid(separated.followup,followCtx);
-      if(candidate&&candidate.length<=1200&&!isEcho(candidate,primary)&&!recycled(candidate,{...context,previous:[...(context.previous||[]),{text:primary}]}))followup=candidate;
+      if(candidate&&!stockPunchline(candidate)&&candidate.length<=1200&&!isEcho(candidate,primary)&&!recycled(candidate,{...context,previous:[...(context.previous||[]),{text:primary}]}))followup=candidate;
     }
     console.log('[AI] Response model='+selected+' elapsedMs='+(Date.now()-started)+' finish_reason='+safeError(choice?.finish_reason)+' reasoning_present='+Boolean(choice?.message?.reasoning_content)+' completionTokens='+(data.usage?.completion_tokens??'unknown')+' visibleChars='+primary.length+' followup='+Boolean(followup));
     return {primary,followup};
