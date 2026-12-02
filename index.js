@@ -686,7 +686,7 @@ const requestTimeout = number('AI_REQUEST_TIMEOUT_MS', 15000, 90000);
 const totalTimeout = number('AI_TOTAL_TIMEOUT_MS', 45000, 120000);
 const modelCooldowns = new Map();
 if(configuredModel&&!defaultModels.includes(configuredModel))console.warn('[CONFIG] Superseding previous chat model with Super VL');
-console.log('[CONFIG] revision=audio-and-calendar-continuity-v50 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
+console.log('[CONFIG] revision=long-distance-continuity-v51 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
 function safeModel(value) { return /^[a-zA-Z0-9._/-]+$/.test(value) ? value : '(invalid format)'; }
 const endpoint = (env.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '') + '/chat/completions';
 function safeError(value) {
@@ -890,6 +890,35 @@ function conversationalTrim(value) {
   return kept.some(part=>/[\p{L}\p{N}]/u.test(part)&&part.split(/\s+/).length>=4)?kept.join(' '):text;
 }
 
+// Discord continuity: their fictional relationship is long-distance, not an
+// in-person scene. Prior generated promises cannot establish physical access.
+function distanceContinuity(isPartner) {
+  return '\nREMOTE CHAT CONTINUITY (overrides conflicting history, character lore and improvisation): You are portraying the fictional Soshiro Hoshina based in Japan, chatting remotely on Discord. '+(isPartner?'Hinami is in the Philippines in this Discord continuity. You are an established long-distance couple in different countries, not living together or within visiting distance. Her real schedule and surroundings are separate from your fictional setting. ':'Do not assume that any member is physically nearby or shares your location. ')+
+    'Do not promise or claim to travel to a member, arrive at their home, visit after work, pick them up, physically deliver food or medication, touch them in person, or otherwise take real-world action. You cannot place a phone call, purchase something or arrange a delivery through this chat. Previous bot messages, relationship lore, images and jokes are not evidence of an actual visit, booked trip or physical proximity. Even if a prior reply made such a promise, do not repeat it or pretend it happened. If asked about an old promise, clarify naturally that it was a wish or an imagined gesture, not a real arrangement. Affectionate virtual kisses, hugs, playful social commands, wishing you were there, discussing a hypothetical future meeting and explicit imagined scenes are fine; do not confuse them with present physical access or actual scheduled plans. When someone is unwell, offer conversation and practical remote support, not claims to fetch medicine or provide hands-on care. Do not invent a shift, travel itinerary or nearby location to justify a reply. Respond to what was actually asked, without inserting a caregiving instruction into unrelated conversation. Do not mention the distance every turn; use it only when relevant. Maintain the same relaxed, observant, playful Hoshina personality in text and voice.';
+}
+function unsupportedPhysicalClaim(value) {
+  const line=String(value||'').replace(/[’‘]/g,"'").replace(/\[[a-z ,'-]{1,80}\]/gi,'').trim();
+  // Explicit wishes and hypothetical conditionals are not literal promises.
+  const hypothetical=/\b(?:wish\s+i\s+(?:could|were|was)|if\s+i\s+(?:were|was|could)|if\s+we\s+(?:were|could)|if\s+we\s+ever\s+meet|if\s+we\s+meet|if\s+i\s+were\s+there|imagine\s+(?:if|me|us))\b/i.test(line);
+  const futureVisit=/\b(?:i(?:'ll| will| am going to|'m going to|'m gonna| am gonna| can)|let me)\s+(?:(?:just|come and|go and|personally|actually)\s+)?(?:come\s+(?:over|to (?:your|you|see you)|by(?:\s+your)?|get you|pick you up)|drop\s+by|stop\s+by|swing\s+by|visit\s+you|pick\s+you\s+up|drive\s+(?:you|over|to you)|head\s+(?:over|to your)|take\s+you\s+(?:home|to (?:the|a) (?:hospital|clinic|doctor))|(?:bring|deliver|drop off|fetch|buy|grab|get|pick up)\s+(?:you\s+)?(?:your|you|ya|some|those|the|a|an)\s+(?:medicine|medication|meds|antihistamines?|painkillers?|tablets?|food|dinner|lunch|breakfast|snacks?|groceries|soup|water|a drink|drinks?))\b/i;
+  const destination=/\b(?:when\s+i\s+(?:get|arrive|come)\s+(?:there|to (?:your|you)|over|back to you)|i(?:'m| am)\s+(?:on my way (?:to you|over|to your)|coming over|heading over|outside your (?:house|door|place)|at your (?:house|door|place))|i(?:'ll| will)\s+be\s+(?:there|at your (?:house|door|place)|over)\s+(?:soon|in\s+\d+|after\s+(?:work|my shift)|tonight|tomorrow|later))\b/i;
+  const delivery=/\b(?:i(?:'m| am|'ll be| will be)\s+|just\s+)(?:getting|bringing|buying|fetching|picking up|delivering|grabbing)\s+(?:you|ya|your)\b[^.!?]{0,70}\b(?:medicine|medication|meds|antihistamines?|painkillers?|tablets?|food|dinner|lunch|breakfast|snacks?|groceries|soup|water|drinks?)\b/i;
+  const physical= futureVisit.test(line)||destination.test(line)||delivery.test(line);
+  if(!physical)return false;
+  // A wish is safe unless the same sentence also asserts a concrete promise.
+  if(hypothetical&&!/\b(?:but|though|anyway|so)\s+i(?:'ll| will|'m| am)\b/i.test(line)&&!futureVisit.test(line)&&!delivery.test(line))return false;
+  return true;
+}
+function remoteChatTrim(value) {
+  const text=String(value||'').trim();
+  const parts=[...new Intl.Segmenter('en',{granularity:'sentence'}).segment(text)].map(x=>x.segment.trim()).filter(Boolean);
+  const kept=parts.filter(part=>!unsupportedPhysicalClaim(part));
+  return kept.length===parts.length?text:kept.join(' ');
+}
+function physicalClaimInVoice(value) {
+  return [...new Intl.Segmenter('en',{granularity:'sentence'}).segment(String(value||''))].some(x=>unsupportedPhysicalClaim(x.segment));
+}
+
 async function generate(context, authorId, channelId, guild, followupEligible=false) {
   const vision=visionInputs(context);
   const acknowledgment=context.initiative||context.forceKind||context.secretWaiting||vision.present?null:barePingReply(context);
@@ -943,7 +972,7 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
     const messages = conversation(system+timeContext+'\nCurrent Philippine date: '+manilaDate(started)+'. Interpret Hinami’s schedule in Philippine time. Historical relative dates must use the date of their original message. Do not assume an old day-off plan is still tomorrow.'+followupInstruction(followupEligible&&!voiceRequested&&!context.forceKind&&!context.secretWaiting&&!context.ambient,isPartner), {...context,now:started});
     if(voiceRequested)messages[0].content+='\nFINAL OUTPUT FORMAT OVERRIDE: Generate an actual audio script, not a Discord chat reply. '+voiceDirections;
     if(context.ambient)messages[0].content+='\n'+ambientRules;
-    messages[0].content+=speakerAttributionRules+petNameRules+'\nFINAL CHAT STYLE: Natural conversation comes first. Do not force a punchline, comparison, exaggerated metaphor or teasing remark. A plain relevant response is enough. If somebody likes or defends something, acknowledge it and move on instead of repeatedly mocking it. Keep Hoshina’s own opinions and wit; do not imitate generic internet captions or stock AI constructions. If an optional second message adds no new thought, omit it. Apply this equally to image replies and voice scripts.';
+    messages[0].content+=speakerAttributionRules+petNameRules+distanceContinuity(isPartner)+'\nFINAL CHAT STYLE: Natural conversation comes first. Do not force a punchline, comparison, exaggerated metaphor or teasing remark. A plain relevant response is enough. If somebody likes or defends something, acknowledge it and move on instead of repeatedly mocking it. Keep Hoshina’s own opinions and wit; do not imitate generic internet captions or stock AI constructions. If an optional second message adds no new thought, omit it. Apply this equally to image replies and voice scripts.';
     if(Object.hasOwn(familiarMemberNames,authorId))messages[0].content+='\nThe verified current member is '+familiarMemberNames[authorId]+'. Use that familiar name when a name is naturally needed, not their Discord username or display name. They are a familiar server member, not your romantic partner. Existing social action permissions still apply.';
     if(context.initiative){messages[0].content+='\nFINAL INITIATIVE RULE: The recipient is Hinami, but no person just spoke. The final user message is an internal scheduling cue, not chat from her. Do not make historical claims about her actions or words. Ask a neutral question or express your own affection instead.';}
     const promptChars=messages.reduce((n,m)=>n+m.content.length,0);
@@ -975,12 +1004,12 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
     if(context.ambient&&rawContent.trim()==='[[SKIP]]')return {skip:true};
     if(voiceRequested&&choice?.finish_reason!=='length'){
       const voice=parseVoiceOutput(rawContent);
-      if(voice&&(!context.initiative||!initiativeRecollection(voice.spoken))&&!wrongPartnerAddress(voice.spoken)&&!leakedOutput(voice.spoken,messages[0]?.content||'')&&!sceneLeak(voice.spoken))return {voice,primary:voice.spoken,followup:''};
+      if(voice&&!physicalClaimInVoice(voice.spoken)&&(!context.initiative||!initiativeRecollection(voice.spoken))&&!wrongPartnerAddress(voice.spoken)&&!leakedOutput(voice.spoken,messages[0]?.content||'')&&!sceneLeak(voice.spoken))return {voice,primary:voice.spoken,followup:''};
       // Some models return only the dialogue rather than the envelope. Accept only short, safe plain speech on a selected voice turn.
       if(!internalVoiceMarker(rawContent)&&!leakedOutput(rawContent,messages[0]?.content||'')&&!sceneLeak(rawContent)&&!transcriptOutput(rawContent,context)&&!wrongPartnerAddress(rawContent)&&!rawSocialOutput(rawContent)&&!/\[\[|https?:|<a?:|:[A-Za-z0-9_]+:/.test(rawContent)){
         const plain=rawContent.trim();
         const fallback=parseVoiceOutput('[[VOICE]]\n'+plain.split(/\s+/).slice(0,5).join('_')+'\n'+plain);
-        if(fallback&&(!context.initiative||!initiativeRecollection(fallback.spoken)))return {voice:fallback,primary:fallback.spoken,followup:''};
+        if(fallback&&!physicalClaimInVoice(fallback.spoken)&&(!context.initiative||!initiativeRecollection(fallback.spoken)))return {voice:fallback,primary:fallback.spoken,followup:''};
       }
       if(context.forceKind==='voice'||context.initiative)return null;
     }
@@ -993,7 +1022,8 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
     }
     const valid=(raw,ctx,truncated=false)=>{
       if(!raw||internalVoiceMarker(raw)||rawSocialOutput(raw)||leakedOutput(raw,messages[0]?.content||'')||sceneLeak(raw)||transcriptOutput(raw,ctx))return '';
-      const rendered=renderApprovedEmotes(ctx.forceKind?clean(raw,truncated):conversationalTrim(clean(raw,truncated)),ctx);
+      const cleaned=remoteChatTrim(clean(raw,truncated));
+      const rendered=renderApprovedEmotes(ctx.forceKind?cleaned:conversationalTrim(cleaned),ctx);
       if(!rendered||recycled(rendered,ctx)||(isPartner&&wrongPartnerAddress(rendered)))return '';
       return rendered;
     };
@@ -1005,7 +1035,8 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
     }
     // Preserve the normal media permission/cooldown. If the first message used
     // a reaction, render the optional second message as text only.
-    const primaryPlain=renderApprovedEmotes(context.forceKind?clean(separated.primary,separated.primaryTruncated):conversationalTrim(clean(separated.primary,separated.primaryTruncated)),{...context,mediaDisabled:true});
+    const primaryClean=remoteChatTrim(clean(separated.primary,separated.primaryTruncated));
+    const primaryPlain=renderApprovedEmotes(context.forceKind?primaryClean:conversationalTrim(primaryClean),{...context,mediaDisabled:true});
     const usedMedia=primary!==primaryPlain;
     if(context.forceKind==='gif'&&!Object.values({...GIF_GUIDE,...MEMORY_GUIDE}).some(item=>primary.split(/\s+/).includes(item.url)))return null;
     if(context.forceKind==='emote'&&!Object.values(context.emotes).some(tag=>primary.includes(tag)))return null;
