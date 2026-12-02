@@ -634,16 +634,47 @@ function attachVision(messages,inputs) {
 }
 const imageUnavailableReply='Can’t get a proper look at that picture right now. Try sending it again as a smaller JPG or PNG?';
 
+// Audio delivery is a Discord fact, not dependent on remembering its transcript.
+function ownAudioName(message,botId) {
+  if(message?.webhookId||message?.author?.id!==botId)return '';
+  const files=[...(message.attachments?.values()||[])];
+  if(!files.some(a=>/^audio\//i.test(String(a.contentType||''))||/\.(?:mp3|ogg|opus|wav|m4a|aac|flac|weba)$/i.test(String(a.name||''))||a.duration!=null&&a.waveform!=null))return '';
+  return Object.keys(voiceFiles).find(key=>files.some(a=>a.name===voiceFiles[key]))||'generated';
+}
+function confirmedVoiceHistory(context) {
+  const entries=new Map();
+  for(const row of [...(context.previous||[]),context.referenced])if(row?.bot&&row.voiceName&&row.id)entries.set(row.id,row);
+  return [...entries.values()];
+}
+function contradictsVoiceHistory(value,context,now=Date.now()) {
+  const line=String(value||'').replace(/[’‘]/g,"'");
+  const records=confirmedVoiceHistory(context);
+  if(!records.length)return false;
+  const directlyReferenced=Boolean(context.referenced?.bot&&context.referenced.voiceName);
+  const audioTopic=/\b(?:voice(?:\s+(?:note|message|recording|clip)s?)?|voicemail|recordings?|audio|mp3)\b/i.test(context.current?.text||'');
+  if(!directlyReferenced&&!audioTopic)return false;
+  const date=(t,h)=>new Date(t+h*3600000).toISOString().slice(0,10);
+  if(/\b(?:yesterday|last (?:night|week|month|year)|before today|tomorrow)\b/i.test(line))return false;
+  if(/\btoday\b/i.test(line)&&!records.some(row=>Number.isFinite(row.timestamp)&&(date(row.timestamp,8)===date(now,8)||date(row.timestamp,9)===date(now,9))))return false;
+  const denial=/\b(?:i\s+(?:haven't|have not|hadn't|had not|didn't|did not|never|don't|do not)|i've\s+never)\s+(?:actually\s+|ever\s+|just\s+)?(?:sent|send|recorded|record|made|make|posted|post)\b[^.!?]{0,85}\b(?:voice(?:\s+(?:notes?|messages?|recordings?|clips?))?|voicemail|recordings?|audio|mp3)\b/i;
+  const directDenial=/\b(?:i\s+(?:didn't|did not|haven't|have not|never)\s+(?:send|sent|record|recorded|make|made)\s+(?:that|it|one|anything)|that\s+(?:wasn't|was not)\s+(?:me|mine))\b/i;
+  return denial.test(line)||directlyReferenced&&directDenial.test(line);
+}
+function acknowledgeVoiceHistory(context) {
+  return context.referenced?.bot&&context.referenced.voiceName?'Heh, that recording was mine.':confirmedVoiceHistory(context).length>1?'Heh, I have sent a few recordings lately.':'Yeah, I did send a recording.';
+}
+
 const record = m => {
   const original=String(m.content||'');
   const raw=!m.webhookId&&m.author.id===verifiedPartnerId&&secretPhrase&&original===secretPhrase?'Come on, baby, please?':original;
   const social=parseSocialCommand(raw);
   const mentionedIds=[...raw.matchAll(/<@!?(\d{17,20})>/g)].map(x=>x[1]);
   const text = raw.replace(/<@!?(\d+)>/g, (_, id) => id === client.user.id ? (social?'@Soshiro Hoshina':'') : '@' + conversationalName(id,m.mentions.users.get(id)?.username)).trim();
-  const voiceName=m.author.id===client.user.id?Object.keys(voiceFiles).find(key=>[...(m.attachments?.values()||[])].some(a=>a.name===voiceFiles[key]))||([...(m.attachments?.values()||[])].some(a=>/\.mp3$/i.test(a.name||''))?'generated':''):'';
+  const voiceName=ownAudioName(m,client.user.id);
+  const voiceTranscript=voiceName?voiceTranscripts.get(m.id)||null:null;
   const imageInfo=imageAttachmentInfo(m);
-  const attachment=voiceName?(voiceTranscripts.get(m.id)||''):imageInfo.present?' [Image attachment present; pixels supplied only for current or explicitly referenced images]':m.attachments?.size?' [Attachment present; content unavailable]':'';
-  return { id: m.id, replyTo: m.reference?.messageId || null, authorId: messageSpeakerId(m), proxy: Boolean(m.webhookId), imageInfo, timestamp: m.createdTimestamp, system: Boolean(m.system), author: m.webhookId?clip(m.author.username,100):conversationalName(m.author.id,m.member?.displayName || m.author.username), bot: !m.webhookId&&m.author.id === client.user.id, social, mentionedIds, voiceName, text: clip((internalVoiceMarker(text)&&m.author.id===client.user.id?'':text)+(attachment?' '+attachment:'')) };
+  const attachment=voiceName?'':imageInfo.present?' [Image attachment present; pixels supplied only for current or explicitly referenced images]':m.attachments?.size?' [Attachment present; content unavailable]':'';
+  return { id: m.id, replyTo: m.reference?.messageId || null, authorId: messageSpeakerId(m), proxy: Boolean(m.webhookId), imageInfo, timestamp: m.createdTimestamp, system: Boolean(m.system), author: m.webhookId?clip(m.author.username,100):conversationalName(m.author.id,m.member?.displayName || m.author.username), bot: !m.webhookId&&m.author.id === client.user.id, social, mentionedIds, voiceName, voiceTranscript, text: clip((internalVoiceMarker(text)&&m.author.id===client.user.id?'':text)+(attachment?' '+attachment:'')) };
 };
 const configuredModel = env.CHAT_MODEL?.trim();
 const defaultModels = ['nvidia/nemotron-3.5-super-vl-120b-a12b','nvidia/nemotron-3.5-bolt-e4b','nvidia/nemotron-3-ultra-550b-a55b'];
@@ -655,7 +686,7 @@ const requestTimeout = number('AI_REQUEST_TIMEOUT_MS', 15000, 90000);
 const totalTimeout = number('AI_TOTAL_TIMEOUT_MS', 45000, 120000);
 const modelCooldowns = new Map();
 if(configuredModel&&!defaultModels.includes(configuredModel))console.warn('[CONFIG] Superseding previous chat model with Super VL');
-console.log('[CONFIG] revision-natural-conversation-v49 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
+console.log('[CONFIG] revision=audio-and-calendar-continuity-v50 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
 function safeModel(value) { return /^[a-zA-Z0-9._/-]+$/.test(value) ? value : '(invalid format)'; }
 const endpoint = (env.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '') + '/chat/completions';
 function safeError(value) {
@@ -870,17 +901,18 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
   const isPartner = Boolean(profile.partnerId && authorId === profile.partnerId);
   if(context.initiative&&!isPartner)throw new Error('Daily initiative partner verification failed');
   const allowPrivateLore = isPartner && privateLoreChannels.has(channelId);
-  const voiceRequested=(!vision.present||context.forceKind==='voice')&&dynamicVoiceEligible({...context,isPartner});
+  const audioDiscussion=Boolean(context.referenced?.bot&&context.referenced.voiceName)||/\b(?:voice (?:notes?|messages?|recordings?|clips?)|voicemail|recordings?|audio|mp3)\b/i.test(context.current?.text||'');
+  const voiceRequested=(!vision.present||context.forceKind==='voice')&&(!audioDiscussion||context.forceKind==='voice'||requestKind(context.current?.text)==='voice')&&dynamicVoiceEligible({...context,isPartner});
   if(context.initiative)context={...context,previous:partnerInitiativeHistory(context.previous),referenced:null};
   else if(voiceRequested&&isPartner)context={...context,previous:partnerVoiceHistory(context.previous)};
-  const voiceKey=!vision.present&&!context.ambient&&!voiceRequested&&!context.forceKind&&!context.secretWaiting&&(!context.initiative||!ttsReady())?chooseVoice({...context,isPartner}):'';
+  const voiceKey=!audioDiscussion&&!vision.present&&!context.ambient&&!voiceRequested&&!context.forceKind&&!context.secretWaiting&&(!context.initiative||!ttsReady())?chooseVoice({...context,isPartner}):'';
   if(voiceKey)return {voiceKey,primary:'',followup:''};
   const mediaOverride=isPartner&&['gif','emote'].includes(context.forceKind);
   const quietMood=isPartner&&((partnerSadUntil.get(channelId)||0)>Date.now()||sadMessage(context.current?.text));
   context = {...context,isPartner,mediaOverride,mediaDisabled:Boolean(context.secretWaiting||quietMood&&!mediaOverride),mediaSelected:mediaOverride||Math.random()<(isPartner?.60:.40),current:isPartner?{...context.current,author:verifiedPartnerName}:context.current};
   context.emotes=allowEmotes(context)?await resolveGuildEmotes(guild):{};
   if(context.forceKind==='voice'&&!ttsReady())return {primary:'Voice generation is not configured yet.',followup:'',testFailed:true};
-  context = {...context, previous:(context.previous||[]).filter(row=>!row.bot||!sceneLeak(row.text)), referenced:context.referenced?.bot&&sceneLeak(context.referenced.text)?null:context.referenced};
+  context = {...context, previous:(context.previous||[]).filter(row=>!row.bot||row.voiceName||!sceneLeak(row.text)), referenced:context.referenced?.bot&&!context.referenced.voiceName&&sceneLeak(context.referenced.text)?null:context.referenced};
   console.log('[NOTION] Current author matches partner=' + isPartner);
   const petNameRules=babyCallsignRule({...context,quietMood},authorId);
   const topic = [context.current?.text, isFresh(context.referenced) ? context.referenced?.text : ''].filter(Boolean).join(' ');
@@ -898,8 +930,8 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
     }
   }
   const ambientRules=context.ambient?'\nYou overheard a public thread message about yourself, Hinami, or a topic relevant to your interests or concerns, or a casual everyday remark by your partner. With Hinami take an active interest in mundane conversation, offering a specific opinion, joke or natural contribution without interrogating her. It is NOT necessarily addressed to you. The app already selected this opportunity; favor joining with a natural relevant remark, joke or useful response. Recognize when someone calls you by name and respond naturally. Do not assume the speaker is talking to you or demand their attention. If no contribution fits, output exactly [[SKIP]]. No voice, social commands or follow-up.':'';
-  const audioHistory=[...(context.previous||[]),context.referenced].filter(row=>row?.bot&&row.voiceName).slice(-4);
-  const audioRules='\nA previous audio attachment is a real recording already sent, not text to reproduce. Never write an attachment placeholder, voice-history label, simulated recording or stage direction as your chat response. If a recording was not actually sent, do not claim it was.'+(audioHistory.length?' Recent voice attachments exist; the audio transcript may be unavailable.':'');
+  const audioHistory=confirmedVoiceHistory(context);
+  const audioRules='\nA previous audio attachment is a real recording already sent, not text to reproduce. Never write an attachment placeholder, voice-history label, simulated recording or stage direction as your chat response. If a recording was not actually sent, do not claim it was.'+(audioHistory.length?' Confirmed Discord audio deliveries exist in the conversation; acknowledge your own recordings. A missing transcript never invalidates the delivery.':'');
   const system = buildPrompt(profile, {isPartner, topic, allowPrivateLore})+'\n'+social.rules+initiativeRules+testRules+ambientRules+audioRules+(voiceRequested?'\n'+voiceDirections:'');
   if(vision.present&&!vision.items.length)return context.ambient?{skip:true}:{primary:imageUnavailableReply,followup:''};
   const deadline=Date.now()+totalTimeout;
@@ -908,7 +940,7 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
     const remaining=Math.min(requestTimeout,Math.floor((deadline-started)/slotsLeft));
     if(remaining<=0)throw new Error('AI generation deadline exceeded');
     const timeContext='\nCurrent local date and time for your fictional Japan setting: '+japanClock()+'. Use the supplied current Japanese date and time as your own clock whenever asked for the time, or when discussing today, tomorrow, meals, greetings, bedtime, or other time-sensitive topics. Answer in Japan Standard Time by default unless the member explicitly asks for a different timezone; label JST when giving an exact time. Japan is one hour ahead of the Philippines. Let your own local time inform casual conversation naturally, without announcing the clock unnecessarily. Do not assume every member shares your timezone, or invent actual meals, work shifts, location or activities from the clock alone.';
-    const messages = conversation(system+timeContext+followupInstruction(followupEligible&&!voiceRequested&&!context.forceKind&&!context.secretWaiting&&!context.ambient,isPartner), context);
+    const messages = conversation(system+timeContext+'\nCurrent Philippine date: '+manilaDate(started)+'. Interpret Hinami’s schedule in Philippine time. Historical relative dates must use the date of their original message. Do not assume an old day-off plan is still tomorrow.'+followupInstruction(followupEligible&&!voiceRequested&&!context.forceKind&&!context.secretWaiting&&!context.ambient,isPartner), {...context,now:started});
     if(voiceRequested)messages[0].content+='\nFINAL OUTPUT FORMAT OVERRIDE: Generate an actual audio script, not a Discord chat reply. '+voiceDirections;
     if(context.ambient)messages[0].content+='\n'+ambientRules;
     messages[0].content+=speakerAttributionRules+petNameRules+'\nFINAL CHAT STYLE: Natural conversation comes first. Do not force a punchline, comparison, exaggerated metaphor or teasing remark. A plain relevant response is enough. If somebody likes or defends something, acknowledge it and move on instead of repeatedly mocking it. Keep Hoshina’s own opinions and wit; do not imitate generic internet captions or stock AI constructions. If an optional second message adds no new thought, omit it. Apply this equally to image replies and voice scripts.';
@@ -966,6 +998,7 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
       return rendered;
     };
     const primary=valid(separated.primary,context,separated.primaryTruncated);
+    if(primary&&contradictsVoiceHistory(primary,context)){console.log('[VOICE] Corrected contradiction of confirmed audio delivery');return {primary:acknowledgeVoiceHistory(context),followup:''};}
     if(!primary||(context.initiative&&initiativeRecollection(primary))||(context.initiative&&!/[\p{L}]/u.test(renderApprovedEmotes(clean(separated.primary,separated.primaryTruncated),{...context,previous:[]})))){
       console.warn('[AI] Rejected unusable primary reply; model='+selected);
       return null;
@@ -980,7 +1013,7 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
     if(separated.followup){
       const followCtx={...context,mediaDisabled:context.mediaDisabled||usedMedia};
       const candidate=valid(separated.followup,followCtx);
-      if(candidate&&!stockPunchline(candidate)&&candidate.length<=1200&&!isEcho(candidate,primary)&&!recycled(candidate,{...context,previous:[...(context.previous||[]),{text:primary}]}))followup=candidate;
+      if(candidate&&!contradictsVoiceHistory(candidate,context)&&!stockPunchline(candidate)&&candidate.length<=1200&&!isEcho(candidate,primary)&&!recycled(candidate,{...context,previous:[...(context.previous||[]),{text:primary}]}))followup=candidate;
     }
     console.log('[AI] Response model='+selected+' elapsedMs='+(Date.now()-started)+' finish_reason='+safeError(choice?.finish_reason)+' reasoning_present='+Boolean(choice?.message?.reasoning_content)+' completionTokens='+(data.usage?.completion_tokens??'unknown')+' visibleChars='+primary.length+' followup='+Boolean(followup));
     return {primary,followup};
