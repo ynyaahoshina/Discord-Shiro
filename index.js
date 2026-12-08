@@ -1,6 +1,6 @@
 import { Client, GatewayIntentBits, Events } from 'discord.js';
 import { readFile, readdir } from 'node:fs/promises';
-import { partnerBanter, buildPrompt, conversation, clean, recycled, isFresh, HISTORY_CUTOFF, allowEmotes, renderApprovedEmotes, EMOTE_GUIDE, GIF_GUIDE, MEMORY_GUIDE, leakedOutput, wrongPartnerAddress, transcriptOutput, isEcho, stockPunchline, approvedEmoteAlias, PARTNER_EMOTES, playfulPartnerSulking } from './dialogue.js';
+import { partnerBanter, buildPrompt, conversation, clean, recycled, isFresh, HISTORY_CUTOFF, allowEmotes, renderApprovedEmotes, EMOTE_GUIDE, GIF_GUIDE, MEMORY_GUIDE, leakedOutput, wrongPartnerAddress, transcriptOutput, isEcho, stockPunchline, approvedEmoteAlias, PARTNER_EMOTES, playfulPartnerSulking, relationshipBoundaryRequest } from './dialogue.js';
 
 const env = process.env;
 // Explicitly verified by the owner; Discord snowflakes remain strings.
@@ -31,7 +31,7 @@ function requestKind(value) {
   return '';
 }
 function voiceBoundary(text) {
-  return /\b(?:leave me alone|give me (?:some )?space|stop (?:it|flirting|teasing|talking|messaging|pinging|joking|sending)|(?:don't|do not) (?:talk to|message|ping|flirt with|tease) me|unsafe|suicid\w*|self.harm|break up|i(?:'m| am) (?:driving|riding))\b/i.test(String(text||'').replace(/[’‘]/g,"'"));
+  return /\b(?:leave me alone|give me (?:some )?space|stop (?:it|flirting|teasing|talking|messaging|pinging|joking|sending)|(?:don't|do not) (?:talk to|message|ping|flirt with|tease) me|unsafe|suicid\w*|self.harm|i(?:'m| am) (?:driving|riding))\b/i.test(String(text||'').replace(/[’‘]/g,"'"))||relationshipBoundaryRequest(text);
 }
 function testingControl(state,raw,authorId,now=Date.now(),addressed=true) {
   if(authorId!==verifiedPartnerId)return {kind:''};
@@ -681,7 +681,7 @@ const requestTimeout = number('AI_REQUEST_TIMEOUT_MS', 15000, 90000);
 const totalTimeout = number('AI_TOTAL_TIMEOUT_MS', 45000, 120000);
 const modelCooldowns = new Map();
 if(configuredModel&&!defaultModels.includes(configuredModel))console.warn('[CONFIG] Superseding previous chat model with Super VL');
-console.log('[CONFIG] revision=chibi-emote-banter-v53 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
+console.log('[CONFIG] revision=chibi-emote-banter-v53.1 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
 function safeModel(value) { return /^[a-zA-Z0-9._/-]+$/.test(value) ? value : '(invalid format)'; }
 const endpoint = (env.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '') + '/chat/completions';
 function safeError(value) {
