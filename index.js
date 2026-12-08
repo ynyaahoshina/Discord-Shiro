@@ -1,6 +1,6 @@
 import { Client, GatewayIntentBits, Events } from 'discord.js';
 import { readFile, readdir } from 'node:fs/promises';
-import { partnerBanter, buildPrompt, conversation, clean, recycled, isFresh, HISTORY_CUTOFF, allowEmotes, renderApprovedEmotes, EMOTE_GUIDE, GIF_GUIDE, MEMORY_GUIDE, leakedOutput, wrongPartnerAddress, transcriptOutput, isEcho, stockPunchline } from './dialogue.js';
+import { partnerBanter, buildPrompt, conversation, clean, recycled, isFresh, HISTORY_CUTOFF, allowEmotes, renderApprovedEmotes, EMOTE_GUIDE, GIF_GUIDE, MEMORY_GUIDE, leakedOutput, wrongPartnerAddress, transcriptOutput, isEcho, stockPunchline, approvedEmoteAlias, PARTNER_EMOTES, playfulPartnerSulking } from './dialogue.js';
 
 const env = process.env;
 // Explicitly verified by the owner; Discord snowflakes remain strings.
@@ -103,7 +103,7 @@ function ambientEligible(text,channelId,now=Date.now(),random=Math.random,author
 }
 // Native message reactions are independent of text replies and ambient cooldowns.
 // Local selection avoids a separate NVIDIA request for each observed message.
-const messageReactionRates=Object.freeze({partner:.70,other:.50});
+const messageReactionRates=Object.freeze({partner:.80,other:.50});
 const reactionRecent=new Map();
 const partnerSadUntil=new Map();
 const conversationActivity=new Map();
@@ -134,7 +134,7 @@ function playfulMessage(value) {
     /😂|🤣|😏|:3|[xX][dD]\b/.test(line)||
     /^(?:(?:ugh|omg|god)[,!\s]+)?(?:i (?:fucking )?hate (?:you+|u+)|fuck you+|(?:you(?:'re| are)?\s+)?(?:jerk|idiot|asshole|menace))[!.~\s]*$/i.test(line);
 }
-const reactionPrivate=new Set(['T_hoshinya','HinamiHeart','HikariHoshinaPenggolenbyMax']);
+const reactionPrivate=new Set(PARTNER_EMOTES);
 function reactionPlan(message,random=Math.random,now=Date.now()) {
   if(!message||message.author?.bot||message.webhookId||message.system)return null;
   const raw=String(message.content||'');
@@ -144,17 +144,20 @@ function reactionPlan(message,random=Math.random,now=Date.now()) {
   if((secretPhrase&&raw===secretPhrase)||/^(?:enter|end) developer mode$/i.test(line)||voiceBoundary(line)||
     /\b(?:don't|do not|stop)\s+(?:react(?:ing)?|respond(?:ing)?|reply(?:ing)?)\b|\b(?:not joking|i mean it|genuinely upset|actually angry|you hurt me|bereavement|passed away|suicid\w*|self.harm|abuse|trauma|emergency|accident|injur\w*|bleeding)\b/i.test(line))return null;
   if(sadMessage(line)||partnerSadUntil.get(message.channelId)>now||/\b(?:exhausted|overworked|so tired|no sleep|stressed|worried|sad|upset|rough day|bad day)\b/i.test(line))return null;
-  if(!playfulMessage(line))return null;
+  const sulking=partner&&playfulPartnerSulking(line);
+  if(!sulking&&!playfulMessage(line))return null;
   const steady=steadyConversation(message,now);
-  const rate=steady?(partner?.20:.15):(partner?messageReactionRates.partner:messageReactionRates.other);
+  const rate=sulking?.75:steady?(partner?.20:.15):(partner?messageReactionRates.partner:messageReactionRates.other);
   if(random()>=rate)return null;
   let custom=[],fallback=[];
-  if(/\b(?:congratulations|congrats|passed|promoted|achievement|finished|completed|got accepted|i won|we won|happy birthday)\b/i.test(line)){
-    custom=['MaiFlower'];fallback=['🎉','👏'];
+  if(sulking){
+    custom=['ShiroLuv1','ShiroLuv2','ShiroLoading','ShiroLurk1','ShiroGift2','HinamiShock','HinamiHeart','HoshinaLaugh'];fallback=['😏'];
+  }else if(/\b(?:congratulations|congrats|passed|promoted|achievement|finished|completed|got accepted|i won|we won|happy birthday)\b/i.test(line)){
+    custom=['ShiroGift2','MaiFlower'];fallback=['🎉','👏'];
   }else if(/\b(?:hikari|peng+golen+g*|peng+goleng*)\b/i.test(line)){
     custom=partner?['HikariHoshinaPenggolenbyMax']:[];fallback=['🐧'];
   }else if(partner&&/\b(?:i (?:really )?love (?:you|ya)|miss (?:you|ya)|kiss(?:es)?|good ?night|sweetheart|love you too)\b/i.test(line)){
-    custom=['T_hoshinya','HinamiHeart'];fallback=['❤️','🥰'];
+    custom=['ShiroLuv1','ShiroLuv2','T_hoshinya','HinamiHeart'];fallback=['❤️','🥰'];
   }else if(partner&&/^(?:(?:ugh|omg|god)[,!\s]+)?(?:i (?:fucking )?hate (?:you+|u+)|fuck you+|(?:you(?:'re| are)?\s+)?(?:jerk|idiot|asshole|menace))[!.~\s]*$/i.test(line)){
     custom=['HoshinaLaugh','T_hoshinya'];fallback=['😏','😂'];
   }else if(/\b(?:exhausted|overworked|so tired|no sleep|stressed|worried|sad|upset|rough day|bad day)\b/i.test(line)){
@@ -162,7 +165,7 @@ function reactionPlan(message,random=Math.random,now=Date.now()) {
   }else if(/\b(?:narumi|germ narumi)\b/i.test(line)){
     custom=['Germ_narumi'];fallback=['🙄','👀'];
   }else if(/\b(?:what the|no way|holy shit|wtf|omg|excuse me|seriously|crazy|unexpected|surprise[ds]?)\b/i.test(line)){
-    custom=['HinamiShock'];fallback=['😮','😳'];
+    custom=['ShiroLoading','HinamiShock'];fallback=['😮','😳'];
   }else if(/\b(?:lmao+|lol+|haha(?:ha)*|funny|hilarious|jok(?:e|ing))\b/i.test(line)||/😂|🤣/.test(line)){
     custom=['HoshinaLaugh'];fallback=['😂','🤣'];
   }else if(/\b67\b/.test(line)){
@@ -178,11 +181,11 @@ function reactionPlan(message,random=Math.random,now=Date.now()) {
   }else if(/\b(?:poop|pee(?:ing)?|toilet)\b/i.test(line)){
     custom=['HinamiPee'];fallback=['😅'];
   }else if(/\b(?:hmm+|i see|interesting|wonder|watch(?:ing)?|look at)\b/i.test(line)||message.attachments?.size||message.stickers?.size){
-    custom=['IzumiEat'];fallback=['🤔','👀'];
+    custom=['ShiroLurk1','ShiroLoading','IzumiEat'];fallback=['🤔','👀'];
   }else{
     // Watching/observing is the only generic custom reaction in the approved library.
     // Do not assign romantic, shocked or laughing emotes to arbitrary neutral remarks.
-    custom=['IzumiEat'];fallback=['🙂','🤔','👍','👀'];
+    custom=['ShiroLurk1','IzumiEat'];fallback=['🙂','🤔','👍','👀'];
   }
   return {custom,fallback,random};
 }
@@ -205,7 +208,7 @@ async function applyMessageReaction(message,plan) {
   const freshFallback=fresh(plan.fallback);
   // Prefer a suitable custom emoji. Avoid repeating a generic watching reaction
   // on consecutive messages when a different acknowledgment is available.
-  const onlyGeneric=names.length===1&&names[0]==='IzumiEat';
+  const onlyGeneric=names.every(name=>['IzumiEat','ShiroLurk1'].includes(name));
   const emoji=choose(freshCustom.length?freshCustom:onlyGeneric&&freshFallback.length?[]:emojis);
   const fallback=choose(freshFallback.length?freshFallback:plan.fallback);
   const remember=value=>reactionRecent.set(message.channelId,[...(reactionRecent.get(message.channelId)||[]),value].slice(-2));
@@ -678,7 +681,7 @@ const requestTimeout = number('AI_REQUEST_TIMEOUT_MS', 15000, 90000);
 const totalTimeout = number('AI_TOTAL_TIMEOUT_MS', 45000, 120000);
 const modelCooldowns = new Map();
 if(configuredModel&&!defaultModels.includes(configuredModel))console.warn('[CONFIG] Superseding previous chat model with Super VL');
-console.log('[CONFIG] revision=application-emojis-v52 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
+console.log('[CONFIG] revision=chibi-emote-banter-v53 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
 function safeModel(value) { return /^[a-zA-Z0-9._/-]+$/.test(value) ? value : '(invalid format)'; }
 const endpoint = (env.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '') + '/chat/completions';
 function safeError(value) {
@@ -760,9 +763,10 @@ let applicationEmojiSnapshot=new Map();
 function approvedEmojiTags(emojis,member,application=false) {
   const result={};
   for(const emoji of emojis?.values()||[]){
-    if(!Object.hasOwn(EMOTE_GUIDE,emoji.name)||emoji.available===false||!/^\d{17,20}$/.test(String(emoji.id)))continue;
+    const alias=application?approvedEmoteAlias(emoji.name):(Object.hasOwn(EMOTE_GUIDE,emoji.name)?emoji.name:'');
+    if(!alias||emoji.available===false||!/^\d{17,20}$/.test(String(emoji.id)))continue;
     if(!application&&emoji.roles?.cache?.size&&!emoji.roles.cache.some(role=>member?.roles?.cache?.has(role.id)))continue;
-    result[emoji.name]='<'+(emoji.animated?'a':'')+':'+emoji.name+':'+emoji.id+'>';
+    if(!result[alias]||emoji.name===alias)result[alias]='<'+(emoji.animated?'a':'')+':'+emoji.name+':'+emoji.id+'>';
   }
   return result;
 }
@@ -953,13 +957,15 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
   const voiceKey=!audioDiscussion&&!vision.present&&!context.ambient&&!voiceRequested&&!context.forceKind&&!context.secretWaiting&&(!context.initiative||!ttsReady())?chooseVoice({...context,isPartner}):'';
   if(voiceKey)return {voiceKey,primary:'',followup:''};
   const mediaOverride=isPartner&&['gif','emote'].includes(context.forceKind);
-  const quietMood=isPartner&&((partnerSadUntil.get(channelId)||0)>Date.now()||sadMessage(context.current?.text));
-  context = {...context,isPartner,mediaOverride,mediaDisabled:Boolean(context.secretWaiting||quietMood&&!mediaOverride),mediaSelected:mediaOverride||Math.random()<(isPartner?.60:.40),current:isPartner?{...context.current,author:verifiedPartnerName}:context.current};
+  const quietMood=isPartner&&((partnerSadUntil.get(channelId)||0)>Date.now()||sadMessage(context.current?.text)||voiceBoundary(context.current?.text)||partnerBanter({...context,isPartner},context.previous||[]).includes('serious concern'));
+  const playfulSulking=isPartner&&!quietMood&&!context.initiative&&!context.ambient&&playfulPartnerSulking(context.current?.text);
+  context = {...context,isPartner,mediaOverride,mediaDisabled:Boolean(context.secretWaiting||quietMood&&!mediaOverride),mediaSelected:mediaOverride||Math.random()<(playfulSulking?.90:isPartner?.75:.40),current:isPartner?{...context.current,author:verifiedPartnerName}:context.current};
   context.emotes=allowEmotes(context)?await resolveGuildEmotes(guild):{};
   if(context.forceKind==='voice'&&!ttsReady())return {primary:'Voice generation is not configured yet.',followup:'',testFailed:true};
   context = {...context, previous:(context.previous||[]).filter(row=>!row.bot||row.voiceName||!sceneLeak(row.text)), referenced:context.referenced?.bot&&!context.referenced.voiceName&&sceneLeak(context.referenced.text)?null:context.referenced};
   console.log('[NOTION] Current author matches partner=' + isPartner);
   const petNameRules=babyCallsignRule({...context,quietMood},authorId);
+  const chibiRules=playfulSulking?'\nPLAYFUL PARTNER BANTER: If an approved emote is available, a cheeky Hoshina heart, lurk, loading or gift emote, or a fitting Hinami emote can be your entire response or accompany one brief remark. Enjoy the clearly unserious mock outrage; do not lecture or manufacture more irritation. If she is genuinely upset, stop the joke. A real refusal or breakup is not flirtation.':'\nPrefer your Hoshina chibi emotes and appropriate Hinami emotes over generic reactions when available; do not force them into ordinary conversation.';
   const topic = [context.current?.text, isFresh(context.referenced) ? context.referenced?.text : ''].filter(Boolean).join(' ');
   const social=context.initiative||context.ambient||context.current?.proxy?{options:{},rules:'No social commands or action markers on this initiative.'}:socialOptions(context,authorId,profile.partnerId,client.user.id);
   const initiativeRules=context.initiative?'\nYou are initiating a conversation with your established fictional partner, rather than replying to a message she just sent. The final user-role text is an internal scheduling cue, not her words. Choose a brief, natural in-character opening: a casual check-in, a relevant playful remark, a little flirtation or an interesting topic. Recent background contains only verified messages authored by Hinami, not the current utterance. Prefer a fresh check-in or affectionate opening. Never assert that you saw, heard, noticed, or remember her doing something, or tell her what she said earlier; ask an open question instead. Do not invent what she is doing, imply she has ignored you, demand a reply, guilt her, or mention scheduling or bot mechanics. Do not type any mention or name as a mandatory greeting; the app adds the actual ping. Send one conversational message with words, not just a reaction.':'';
@@ -988,7 +994,7 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
     const messages = conversation(system+timeContext+'\nCurrent Philippine date: '+manilaDate(started)+'. Interpret Hinami’s schedule in Philippine time. Historical relative dates must use the date of their original message. Do not assume an old day-off plan is still tomorrow.'+followupInstruction(followupEligible&&!voiceRequested&&!context.forceKind&&!context.secretWaiting&&!context.ambient,isPartner), {...context,now:started});
     if(voiceRequested)messages[0].content+='\nFINAL OUTPUT FORMAT OVERRIDE: Generate an actual audio script, not a Discord chat reply. '+voiceDirections;
     if(context.ambient)messages[0].content+='\n'+ambientRules;
-    messages[0].content+=speakerAttributionRules+petNameRules+distanceContinuity(isPartner)+'\nFINAL CHAT STYLE: Natural conversation comes first. Do not force a punchline, comparison, exaggerated metaphor or teasing remark. A plain relevant response is enough. If somebody likes or defends something, acknowledge it and move on instead of repeatedly mocking it. Keep Hoshina’s own opinions and wit; do not imitate generic internet captions or stock AI constructions. If an optional second message adds no new thought, omit it. Apply this equally to image replies and voice scripts.';
+    messages[0].content+=speakerAttributionRules+petNameRules+chibiRules+distanceContinuity(isPartner)+'\nFINAL CHAT STYLE: Natural conversation comes first. Do not force a punchline, comparison, exaggerated metaphor or teasing remark. A plain relevant response is enough. If somebody likes or defends something, acknowledge it and move on instead of repeatedly mocking it. Keep Hoshina’s own opinions and wit; do not imitate generic internet captions or stock AI constructions. If an optional second message adds no new thought, omit it. Apply this equally to image replies and voice scripts.';
     if(Object.hasOwn(familiarMemberNames,authorId))messages[0].content+='\nThe verified current member is '+familiarMemberNames[authorId]+'. Use that familiar name when a name is naturally needed, not their Discord username or display name. They are a familiar server member, not your romantic partner. Existing social action permissions still apply.';
     if(context.initiative){messages[0].content+='\nFINAL INITIATIVE RULE: The recipient is Hinami, but no person just spoke. The final user message is an internal scheduling cue, not chat from her. Do not make historical claims about her actions or words. Ask a neutral question or express your own affection instead.';}
     const promptChars=messages.reduce((n,m)=>n+m.content.length,0);
