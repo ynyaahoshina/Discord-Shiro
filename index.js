@@ -376,8 +376,9 @@ function scheduleFollowup(state,revision,channel,content,delay=followupDelayMs,p
     state.timer=null;
     if(state.revision!==revision)return;
     try{
-      if(partner&&firstMessage)await firstMessage.reply({content,allowedMentions:{parse:[],repliedUser:false}});
-      else await channel.send({content,allowedMentions:{parse:[]}});
+      await sendChatParts(emoteMessageParts(content),
+        chunk=>partner&&firstMessage?firstMessage.reply({content:chunk,allowedMentions:{parse:[],repliedUser:false}}):channel.send({content:chunk,allowedMentions:{parse:[]}}),
+        (chunk,first)=>first.reply({content:chunk,allowedMentions:{parse:[],repliedUser:false}}));
       state.ordinary=0;
       console.log('[FOLLOWUP] Sent optional second message elapsedMs='+(Date.now()-started));
     }catch(error){console.warn('[FOLLOWUP] Send failed: '+safeError(error.name));}
@@ -681,7 +682,7 @@ const requestTimeout = number('AI_REQUEST_TIMEOUT_MS', 15000, 90000);
 const totalTimeout = number('AI_TOTAL_TIMEOUT_MS', 45000, 120000);
 const modelCooldowns = new Map();
 if(configuredModel&&!defaultModels.includes(configuredModel))console.warn('[CONFIG] Superseding previous chat model with Super VL');
-console.log('[CONFIG] revision=chibi-emote-banter-v53.1 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
+console.log('[CONFIG] revision=large-standalone-emotes-v54 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
 function safeModel(value) { return /^[a-zA-Z0-9._/-]+$/.test(value) ? value : '(invalid format)'; }
 const endpoint = (env.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '') + '/chat/completions';
 function safeError(value) {
@@ -756,6 +757,35 @@ function splitDiscord(text) {
   if (rest) chunks.push(rest);
   return chunks;
 }
+// Prefer large emoji-only messages without changing approved media selection.
+function emoteMessageParts(value,random=Math.random,{textFirst=false}={}) {
+  const text=String(value||'').trim();
+  const matches=[...text.matchAll(/<a?:([A-Za-z0-9_]+):\d{17,20}>/g)];
+  if(matches.length!==1||!approvedEmoteAlias(matches[0][1]))return text?[text]:[];
+  const match=matches[0],tag=match[0];
+  const dialogue=(text.slice(0,match.index)+text.slice(match.index+tag.length)).replace(/[ \t]{2,}/g,' ').replace(/ +([,.!?])/g,'$1').trim();
+  if(!dialogue||!/[\p{L}\p{N}]/u.test(dialogue)||random()>=.85)return [text];
+  return !textFirst&&match.index===0?[tag,dialogue]:[dialogue,tag];
+}
+const emojiOnly=value=>/^<a?:[A-Za-z0-9_]+:\d{17,20}>$/.test(String(value||'').trim());
+async function sendChatParts(parts,sendFirst,sendNext) {
+  let first=null,anchor=null;
+  for(const part of parts){
+    for(const chunk of splitDiscord(part)){
+      try{
+        const sent=first?await sendNext(chunk,first):await sendFirst(chunk);
+        if(!first)first=sent;
+        if(!emojiOnly(chunk))anchor=sent;
+      }catch(error){
+        if(!first)throw error;
+        console.warn('[EMOTES] Additional message failed: '+safeError(error.name));
+        return anchor||first;
+      }
+    }
+  }
+  return anchor||first;
+}
+
 const emojiRefresh = new Map();
 let applicationEmojiRefreshAt=null;
 let applicationEmojiFetch=null;
@@ -994,6 +1024,7 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
     const messages = conversation(system+timeContext+'\nCurrent Philippine date: '+manilaDate(started)+'. Interpret Hinami’s schedule in Philippine time. Historical relative dates must use the date of their original message. Do not assume an old day-off plan is still tomorrow.'+followupInstruction(followupEligible&&!voiceRequested&&!context.forceKind&&!context.secretWaiting&&!context.ambient,isPartner), {...context,now:started});
     if(voiceRequested)messages[0].content+='\nFINAL OUTPUT FORMAT OVERRIDE: Generate an actual audio script, not a Discord chat reply. '+voiceDirections;
     if(context.ambient)messages[0].content+='\n'+ambientRules;
+    messages[0].content+='\nEMOTE CHAT: Occasionally, when approved media is available and a single expression fully communicates a natural reaction to the latest message (e.g. a joke, playful sulking, a cute gesture or harmless surprise), you may send ONLY one approved custom emote alias as the entire primary response. No filler, caption or follow-up is needed. Use this sparingly; a substantive question, factual request, important update, serious concern or genuine boundary deserves words. Never use an emote to dodge a question. If you choose dialogue and an emote, put the alias at the beginning or end; the app may send it separately at larger size. Do not output extra emotes or invent aliases.';
     messages[0].content+=speakerAttributionRules+petNameRules+chibiRules+distanceContinuity(isPartner)+'\nFINAL CHAT STYLE: Natural conversation comes first. Do not force a punchline, comparison, exaggerated metaphor or teasing remark. A plain relevant response is enough. If somebody likes or defends something, acknowledge it and move on instead of repeatedly mocking it. Keep Hoshina’s own opinions and wit; do not imitate generic internet captions or stock AI constructions. If an optional second message adds no new thought, omit it. Apply this equally to image replies and voice scripts.';
     if(Object.hasOwn(familiarMemberNames,authorId))messages[0].content+='\nThe verified current member is '+familiarMemberNames[authorId]+'. Use that familiar name when a name is naturally needed, not their Discord username or display name. They are a familiar server member, not your romantic partner. Existing social action permissions still apply.';
     if(context.initiative){messages[0].content+='\nFINAL INITIATIVE RULE: The recipient is Hinami, but no person just spoke. The final user message is an internal scheduling cue, not chat from her. Do not make historical claims about her actions or words. Ask a neutral question or express your own affection instead.';}
@@ -1063,7 +1094,7 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
     if(context.forceKind==='gif'&&!Object.values({...GIF_GUIDE,...MEMORY_GUIDE}).some(item=>primary.split(/\s+/).includes(item.url)))return null;
     if(context.forceKind==='emote'&&!Object.values(context.emotes).some(tag=>primary.includes(tag)))return null;
     let followup='';
-    if(separated.followup){
+    if(separated.followup&&!emojiOnly(primary)){
       const followCtx={...context,mediaDisabled:context.mediaDisabled||usedMedia};
       const candidate=valid(separated.followup,followCtx);
       if(candidate&&!contradictsVoiceHistory(candidate,context)&&!stockPunchline(candidate)&&candidate.length<=1200&&!isEcho(candidate,primary)&&!recycled(candidate,{...context,previous:[...(context.previous||[]),{text:primary}]}))followup=candidate;
@@ -1205,7 +1236,9 @@ async function dailyInitiative() {
     }else{
       const body=answer.primary.replace(/<@!?\d+>|<@&\d+>|@everyone|@here/gi,'').trim();
       if(!body)return;
-      await channel.send({content:'<@'+initiativePartner+'> '+body,allowedMentions:{parse:[],users:[initiativePartner],repliedUser:false},nonce,enforceNonce:true});
+      await sendChatParts(emoteMessageParts(body,Math.random,{textFirst:true}),
+        chunk=>channel.send({content:'<@'+initiativePartner+'> '+chunk,allowedMentions:{parse:[],users:[initiativePartner],repliedUser:false},nonce,enforceNonce:true}),
+        (chunk,first)=>first.reply({content:chunk,allowedMentions:{parse:[],repliedUser:false}}));
     }
     console.log('[INITIATIVE] Sent partner ping date='+today+' slot='+slot.index);
   }catch(error){console.warn('[INITIATIVE] Skipped after error: '+safeError(error.name));}
@@ -1304,12 +1337,10 @@ client.on(Events.MessageCreate, async m => {
           await m.reply({content:({drive:'Take care on your way, alright?',win:'Good luck today. Take care of yourself.',worried:'Try to get a break when you can, alright?',tired:'Get some rest when you can.',trouble:'You really are persistent, huh?',softlove:'Love ya too.'})[answer.voiceKey]||'Heh. Still fond of ya.',allowedMentions:{parse:[],repliedUser:false}});
           return;
         }
-        const chunks = splitDiscord(answer.primary);
-        let firstMessage;
-        for (const [i, chunk] of chunks.entries()) {
-          if (i === 0) firstMessage=await m.reply({ content: chunk, allowedMentions: { parse: [], repliedUser: false, ...(answer.actionTarget?{users:[answer.actionTarget]}:{}) } });
-          else await m.channel.send({ content: chunk, allowedMentions: { parse: [] } });
-        }
+        const parts=answer.actionTarget?[answer.primary]:emoteMessageParts(answer.primary);
+        const firstMessage=await sendChatParts(parts,
+          chunk=>m.reply({content:chunk,allowedMentions:{parse:[],repliedUser:false,...(answer.actionTarget?{users:[answer.actionTarget]}:{})}}),
+          (chunk,first)=>parts.length>1?m.reply({content:chunk,allowedMentions:{parse:[],repliedUser:false}}):m.channel.send({content:chunk,allowedMentions:{parse:[]}}));
         if(firstMessage)noteConversation(m);
         if(ambient&&firstMessage){ambientLast.set(ambientKey(m.channelId,speakerId),Date.now());console.log('[AMBIENT] Sent; cooldown started');}
         state.ordinary=Math.min(5,state.ordinary+1);
