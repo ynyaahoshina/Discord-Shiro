@@ -129,10 +129,19 @@ export function approvedEmoteAlias(value) {
   }
   return '';
 }
+// A breakup is a real boundary unless the speaker explicitly marks it as a joke.
+export function relationshipBoundaryRequest(value) {
+  const text=String(value||'').replace(/[’‘]/g,"'");
+  if(!/\b(?:break\s*up|breaking up|divorc(?:e|ing)|we(?:'re| are) done|end (?:this|our) relationship)\b/i.test(text))return false;
+  const explicitJoke=/\b(?:jk|just kidding|only kidding|i(?:'m| am) (?:just )?joking|it's a joke)\b/i.test(text);
+  const serious=/\b(?:not joking|not kidding|not a joke|i mean it|serious|actually|genuinely|hurt|upset|sad|crying|need space|want to be alone|leave me alone|stop|don't (?:talk|message|tease|flirt)|do not (?:talk|message|tease|flirt)|no more|unsafe|scared)\b/i.test(text);
+  return !explicitJoke||serious;
+}
+
 export function playfulPartnerSulking(value) {
   const line=String(value||'').replace(/[’‘]/g,"'").trim();
   if(/\b(?:leave me alone|give me (?:some )?space|stop (?:it|flirting|teasing|talking|messaging|pinging|joking|sending)|don't (?:talk to|message|ping|flirt with|tease) me|not joking|not funny|not okay|i mean it|i'm serious|actually (?:angry|upset|hurt)|genuinely|you hurt me|i hate myself|sad|crying|unsafe|scared|panic|suicid\w*|self.harm|abuse|trauma)\b/i.test(line))return false;
-  if(/\b(?:break\s*up|breaking up|divorc(?:e|ing))\b/i.test(line))return /\b(?:jk|just kidding|joking|lmao|lol)\b|(?:ha){3,}|😂|🤣|:3/i.test(line);
+  if(/\b(?:break\s*up|breaking up|divorc(?:e|ing)|we(?:'re| are) done|end (?:this|our) relationship)\b/i.test(line))return !relationshipBoundaryRequest(line);
   const stripped=line.replace(/<a?:[A-Za-z0-9_]+:\d+>|:[A-Za-z0-9_]+:|[\p{Extended_Pictographic}\uFE0F]/gu,'').trim();
   return /^(?:(?:ugh+|omg|god|no+|shut up)[,!.\s]+)*(?:i (?:fucking )?hate (?:you+|u+)|fuck you+|(?:you(?:'re| are)?\s+)?(?:a\s+)?(?:jerk|jerkwad|idiot|asshole|menace)|hmph+|hmpf+|ugh+|>:?c)[!.~\s]*(?:(?:ha){2,}|lmao|lol|:3)?[!.~\s]*$/i.test(stripped)
     || /\b(?:annoying|annoyed|pissy|hate you|asshole|jerk|bowlcut)\b/i.test(line)&&/\b(?:jk|just kidding|lmao|lol)\b|(?:ha){3,}|😂|🤣|:3/i.test(line);
@@ -450,7 +459,7 @@ export function partnerBanter(context,rows) {
   const current=context.current||{};
   if(!current.authorId)return '';
   const normalize=value=>String(value||'').normalize('NFKC').replace(/[’‘]/g,"'").trim();
-  const serious=value=>/\b(?:leave me alone|give me (?:some )?space|stop (?:it|flirting|teasing|talking|messaging|pinging|joking)|don't (?:talk to|message|ping|flirt with|tease) me|do not (?:talk to|message|ping|flirt with|tease) me|not (?:a joke|joking|funny|in the mood|playing)|i(?:'m| am) (?:serious|actually (?:angry|upset|hurt)|genuinely (?:angry|upset|hurt))|you (?:really |actually )?hurt me|i (?:mean it|need space|want to be alone)|scared|unsafe|abuse|panic|suicid\w*|self.harm|break up|breaking up)\b/i.test(normalize(value));
+  const serious=value=>/\b(?:leave me alone|give me (?:some )?space|stop (?:it|flirting|teasing|talking|messaging|pinging|joking)|don't (?:talk to|message|ping|flirt with|tease) me|do not (?:talk to|message|ping|flirt with|tease) me|not (?:a joke|joking|funny|in the mood|playing)|i(?:'m| am) (?:serious|actually (?:angry|upset|hurt)|genuinely (?:angry|upset|hurt))|you (?:really |actually )?hurt me|i (?:mean it|need space|want to be alone)|scared|unsafe|abuse|panic|suicid\w*|self.harm)\b/i.test(normalize(value))||relationshipBoundaryRequest(value);
   const mock=value=>{
     const text=normalize(value).replace(/<a?:[A-Za-z0-9_]+:\d+>|:[A-Za-z0-9_]+:|[\p{Extended_Pictographic}\uFE0F]/gu,'').trim();
     return /^(?:(?:ugh+|god|omg|no+|shut up)[,!.\s]+)*(?:(?:go\s+)?f+u+c+k+\s+(?:o+f+f+|y+o+u+)|(?:i\s+)?(?:fucking\s+)?hate\s+(?:y+o+u+|u+)|(?:you(?:'re| are)?\s+(?:a\s+)?)?(?:asshole|jerk|jerkwad|idiot|bastard))[\s!?.~,]*(?:(?:ha){2,}|lmao|lol|shiro|shina|hoshina|baby|you asshole|you idiot)?[\s!?.~,]*$/i.test(text);
