@@ -195,20 +195,12 @@ async function applyMessageReaction(message,plan) {
   const recent=reactionRecent.get(message.channelId)||[];
   const choose=items=>items[Math.min(items.length-1,Math.floor(random()*items.length))];
   const fresh=items=>items.filter(item=>!recent.includes(item));
-  const resolve=()=>{
-    const me=message.guild?.members?.me;
-    return names.map(name=>message.guild?.emojis?.cache?.find(e=>e.name===name&&e.available!==false&&(!e.roles?.cache?.size||e.roles.cache.some(role=>me?.roles?.cache?.has(role.id))))).filter(Boolean);
-  };
-  let emojis=resolve();
-  if(names.length&&!emojis.length&&message.guild){
-    // Existing resolver throttles cache refreshes per guild; no extra LLM request.
-    const refreshed=await resolveGuildEmotes(message.guild);
-    emojis=names.flatMap(name=>{
-      const tag=refreshed[name];
-      const id=typeof tag==='string'?tag.match(/^<a?:[A-Za-z0-9_]+:(\d+)>$/)?.[1]:null;
-      return id?[{id,name}]:[];
-    });
-  }
+  const resolved=names.length?await resolveGuildEmotes(message.guild):{};
+  const emojis=names.flatMap(name=>{
+    const tag=resolved[name];
+    const id=typeof tag==='string'?tag.match(/^<a?:[A-Za-z0-9_]+:(\d+)>$/)?.[1]:null;
+    return id?[{id,name,tag}]:[];
+  });
   const freshCustom=emojis.filter(e=>!recent.includes(e.id));
   const freshFallback=fresh(plan.fallback);
   // Prefer a suitable custom emoji. Avoid repeating a generic watching reaction
@@ -220,9 +212,9 @@ async function applyMessageReaction(message,plan) {
   try{
     const selected=emoji?.id||fallback;
     if(!selected)return false;
-    await message.react(selected);
+    await message.react(emoji?.tag||selected);
     remember(selected);
-    console.log('[REACTION] Sent partner='+partner+' type='+(emoji?'server':'unicode')+(emoji?' name='+emoji.name:''));
+    console.log('[REACTION] Sent partner='+partner+' type='+(emoji?'custom':'unicode')+(emoji?' name='+emoji.name:''));
     return true;
   }catch(error){
     if(emoji&&[10014,50035].includes(Number(error.code))&&fallback){
@@ -686,7 +678,7 @@ const requestTimeout = number('AI_REQUEST_TIMEOUT_MS', 15000, 90000);
 const totalTimeout = number('AI_TOTAL_TIMEOUT_MS', 45000, 120000);
 const modelCooldowns = new Map();
 if(configuredModel&&!defaultModels.includes(configuredModel))console.warn('[CONFIG] Superseding previous chat model with Super VL');
-console.log('[CONFIG] revision=long-distance-continuity-v51 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
+console.log('[CONFIG] revision=application-emojis-v52 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
 function safeModel(value) { return /^[a-zA-Z0-9._/-]+$/.test(value) ? value : '(invalid format)'; }
 const endpoint = (env.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '') + '/chat/completions';
 function safeError(value) {
@@ -762,23 +754,47 @@ function splitDiscord(text) {
   return chunks;
 }
 const emojiRefresh = new Map();
+let applicationEmojiRefreshAt=null;
+let applicationEmojiFetch=null;
+let applicationEmojiSnapshot=new Map();
+function approvedEmojiTags(emojis,member,application=false) {
+  const result={};
+  for(const emoji of emojis?.values()||[]){
+    if(!Object.hasOwn(EMOTE_GUIDE,emoji.name)||emoji.available===false||!/^\d{17,20}$/.test(String(emoji.id)))continue;
+    if(!application&&emoji.roles?.cache?.size&&!emoji.roles.cache.some(role=>member?.roles?.cache?.has(role.id)))continue;
+    result[emoji.name]='<'+(emoji.animated?'a':'')+':'+emoji.name+':'+emoji.id+'>';
+  }
+  return result;
+}
+async function resolveApplicationEmotes(now=Date.now()) {
+  const manager=client.application?.emojis;
+  if(!manager)return {};
+  if(applicationEmojiFetch)await applicationEmojiFetch;
+  else if(applicationEmojiRefreshAt===null||now-applicationEmojiRefreshAt>=300000){
+    applicationEmojiRefreshAt=now;
+    applicationEmojiFetch=(async()=>{
+      try{applicationEmojiSnapshot=await manager.fetch();}
+      catch(error){console.warn('[EMOTES] Application emoji refresh unavailable: '+safeError(error.name));}
+    })();
+    try{await applicationEmojiFetch;}finally{applicationEmojiFetch=null;}
+  }
+  return approvedEmojiTags(applicationEmojiSnapshot,null,true);
+}
 async function resolveGuildEmotes(guild) {
-  if (!guild) return {};
-  let emojis = guild.emojis.cache;
-  const names = new Set([...emojis.values()].map(emoji=>emoji.name));
-  if (Object.keys(EMOTE_GUIDE).some(name=>!names.has(name)) && Date.now()-(emojiRefresh.get(guild.id)||0)>=300000) {
-    emojiRefresh.set(guild.id,Date.now());
-    try { emojis = await guild.emojis.fetch(); }
-    catch(error) { console.warn('[EMOTES] Guild emoji refresh unavailable: '+safeError(error.name)); }
+  const application=await resolveApplicationEmotes();
+  let local={};
+  if(guild){
+    let emojis=guild.emojis.cache;
+    local=approvedEmojiTags(emojis,guild.members.me);
+    if(Object.keys(EMOTE_GUIDE).some(name=>!Object.hasOwn(local,name)&&!Object.hasOwn(application,name))&&Date.now()-(emojiRefresh.get(guild.id)||0)>=300000){
+      emojiRefresh.set(guild.id,Date.now());
+      try{emojis=await guild.emojis.fetch();local=approvedEmojiTags(emojis,guild.members.me);}
+      catch(error){console.warn('[EMOTES] Guild emoji refresh unavailable: '+safeError(error.name));}
+    }
   }
-  const me = guild.members.me;
-  const result = {};
-  for (const emoji of emojis.values()) {
-    if (!Object.hasOwn(EMOTE_GUIDE,emoji.name) || emoji.available === false) continue;
-    if (emoji.roles?.cache?.size && !emoji.roles.cache.some(role=>me?.roles.cache.has(role.id))) continue;
-    result[emoji.name] = '<'+(emoji.animated?'a':'')+':'+emoji.name+':'+emoji.id+'>';
-  }
-  console.log('[EMOTES] Approved available='+Object.keys(result).length+'/'+Object.keys(EMOTE_GUIDE).length);
+  // Preserve the existing guild version on name collision.
+  const result={...application,...local};
+  console.log('[EMOTES] Approved available='+Object.keys(result).length+'/'+Object.keys(EMOTE_GUIDE).length+' app='+Object.keys(application).length+' guild='+Object.keys(local).length);
   return result;
 }
 // Extra guard for first-person scene prose and inline dialogue labels.
