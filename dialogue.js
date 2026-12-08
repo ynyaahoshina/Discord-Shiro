@@ -109,8 +109,35 @@ export const EMOTE_GUIDE = Object.freeze({
   HinamiHeart: 'Hinami heart reaction; genuine affectionate moments with the verified partner.',
   HinamiPee: 'Toilet joke reaction; only when the conversation calls for that specific silly joke.',
   HikariHoshinaPenggolenbyMax: 'Animated GIF of your daughter Hikari Hoshina (Penggoleng, meaning penguin) flapping her little penguin wings; use for relevant cute, excited or playful family moments with the verified partner.',
-  HoshinaLaugh: 'Hoshina laughing; something genuinely funny, not every joke.'
+  HoshinaLaugh: 'Hoshina laughing; something genuinely funny, not every joke.',
+  ShiroLuv2: 'Chibi Hoshina with hearts; shamelessly sweet response to Hinami’s clearly playful sulking or affection. Partner only.',
+  ShiroLuv1: 'Chibi Hoshina with floating hearts; fond amusement or a cheeky virtual kiss for Hinami. Partner only.',
+  ShiroLurk1: 'Chibi Hoshina peeking from behind a wall; quietly watching, mock retreat or waiting for a reaction.',
+  ShiroLoading: 'Chibi Hoshina with a loading bar; mock processing, confused amusement or playful disbelief.',
+  ShiroGift2: 'Chibi Hoshina with a gift and sparkles; friendly celebration or a playful virtual peace offering, not an actual delivery.'
 });
+export const PARTNER_EMOTES=Object.freeze(['T_hoshinya','HinamiHeart','HikariHoshinaPenggolenbyMax','ShiroLuv1','ShiroLuv2']);
+const appEmotePrefixes=Object.freeze({ShiroLuv2:'HoshinaSoshiro_Luv2',ShiroLuv1:'HoshinaSoshiro_Luv1',ShiroLurk1:'HoshinaSoshiro_Lurk1',ShiroLoading:'HoshinaSoshiro_LoadingCu',ShiroGift2:'HoshinaSoshiro_Gift2'});
+export function approvedEmoteAlias(value) {
+  const name=String(value||'');
+  const exact=Object.keys(EMOTE_GUIDE).find(key=>key.toLowerCase()===name.toLowerCase());
+  if(exact)return exact;
+  const lower=name.toLowerCase();
+  for(const [alias,prefix] of Object.entries(appEmotePrefixes)){
+    const start=prefix.replace(' ','').toLowerCase();
+    if(lower===start||lower.startsWith(start+'_')||alias==='ShiroLoading'&&/^hoshinasoshiro_loadingcu[a-z0-9_]*$/i.test(name))return alias;
+  }
+  return '';
+}
+export function playfulPartnerSulking(value) {
+  const line=String(value||'').replace(/[’‘]/g,"'").trim();
+  if(/\b(?:leave me alone|give me (?:some )?space|stop (?:it|flirting|teasing|talking|messaging|pinging|joking|sending)|don't (?:talk to|message|ping|flirt with|tease) me|not joking|not funny|not okay|i mean it|i'm serious|actually (?:angry|upset|hurt)|genuinely|you hurt me|i hate myself|sad|crying|unsafe|scared|panic|suicid\w*|self.harm|abuse|trauma)\b/i.test(line))return false;
+  if(/\b(?:break\s*up|breaking up|divorc(?:e|ing))\b/i.test(line))return /\b(?:jk|just kidding|joking|lmao|lol)\b|(?:ha){3,}|😂|🤣|:3/i.test(line);
+  const stripped=line.replace(/<a?:[A-Za-z0-9_]+:\d+>|:[A-Za-z0-9_]+:|[\p{Extended_Pictographic}\uFE0F]/gu,'').trim();
+  return /^(?:(?:ugh+|omg|god|no+|shut up)[,!.\s]+)*(?:i (?:fucking )?hate (?:you+|u+)|fuck you+|(?:you(?:'re| are)?\s+)?(?:a\s+)?(?:jerk|jerkwad|idiot|asshole|menace)|hmph+|hmpf+|ugh+|>:?c)[!.~\s]*(?:(?:ha){2,}|lmao|lol|:3)?[!.~\s]*$/i.test(stripped)
+    || /\b(?:annoying|annoyed|pissy|hate you|asshole|jerk|bowlcut)\b/i.test(line)&&/\b(?:jk|just kidding|lmao|lol)\b|(?:ha){3,}|😂|🤣|:3/i.test(line);
+}
+
 export const GIF_GUIDE = Object.freeze({
 "gif_HinamiNoodles": {"url":"https://cdn.discordapp.com/attachments/1542566379805216769/1568646160774865007/IMG_1948.gif?ex=6b0a4854&is=6b08f6d4&hm=9a1563ff0b5491668f668b448e19507008a0f58ab4c42a425ea419a39bc7402e&","partner":true,"mood":"Hinami aggressively eating noodles with egg while Hoshina looks concerned. Use for relevant food banter, frantic eating or amused concern."},
 "gif_HoshiYnaCarry": {"url":"https://cdn.discordapp.com/attachments/1559416376492433579/1559425625004052491/IMG_1081.png?ex=6b09b289&is=6b086109&hm=dfe6f91d4aae6990277000d497cde1754bfa2fef4ae1a5ae6cf7004af6fd9350&","partner":true,"mood":"Artwork of Hoshina carrying Hinami. A deliberately affectionate surprise during repeated playful mock insults, not genuine conflict."},
@@ -223,8 +250,8 @@ export function availableGifs(context) {
 export function availableEmotes(context) {
   return Object.fromEntries(Object.entries(context.emotes || {}).filter(([name,tag]) =>
     Object.hasOwn(EMOTE_GUIDE,name) && typeof tag === 'string' &&
-    new RegExp('^<a?:' + name + ':\\d+>$').test(tag) &&
-    (context.isPartner || !['T_hoshinya','HinamiHeart','HikariHoshinaPenggolenbyMax'].includes(name))));
+    approvedEmoteAlias(tag.match(/^<a?:([A-Za-z0-9_]+):\d+>$/)?.[1])===name &&
+    (context.isPartner || !PARTNER_EMOTES.includes(name))));
 }
 // Recover known media aliases when a model omits a colon or changes casing.
 // Never invent a URL or grant permission based on the alias spelling.
@@ -249,7 +276,7 @@ export function renderApprovedEmotes(value,context) {
   // Never allow a model to supply an arbitrary GIF URL as a reaction.
   const source=repairReactionAliases(gifAliases(value)).replace(/https?:\/\/[^\s<>"']+\.(?:gif|png|webp|jpe?g)(?:\?[^\s<>"']*)?/gi,'');
   const text=source.replace(/\uE000/g,'').replace(emoteToken,(_,actual,alias)=>{
-    const name=actual||alias;
+    const name=approvedEmoteAlias(actual||alias)||actual||alias;
     if(!selected&&Object.hasOwn(allowed,name)){
       selected=allowed[name];isGif=Object.hasOwn(MEDIA_GUIDE,name);return placeholder;
     }
@@ -268,7 +295,7 @@ export function emotePrompt(context) {
   if(!Object.keys(available).length&&!Object.keys(gifs).length&&!Object.keys(memories).length)
     return 'For this reply, use plain text without emojis, GIFs, images or emoticons. Express tone through your wording.';
   const rules=['Plain text is normal. Optionally choose at most ONE approved media alias for this message, never a raw URL.'];
-  if(eligible)rules.push('A server emote or reaction GIF may stand alone or accompany dialogue when genuinely fitting. Feel free to use a well-timed reaction to express amusement, affection, surprise or playful exasperation when it adds something to the exchange. This turn has been selected as a reaction opportunity: actively favor a fitting approved reaction rather than defaulting to plain text. Never use an irrelevant reaction.',
+  if(eligible)rules.push('Prefer your own Hoshina chibi expressions and Hinami emotes when they suit the exchange, especially a teasing virtual peace offering or mock confusion during clearly playful partner sulking. A single expression can be the entire reply when it communicates the joke. Never use affectionate emotes to dismiss genuine distress, anger, a refusal or a serious breakup.','A server emote or reaction GIF may stand alone or accompany dialogue when genuinely fitting. Feel free to use a well-timed reaction to express amusement, affection, surprise or playful exasperation when it adds something to the exchange. This turn has been selected as a reaction opportunity: actively favor a fitting approved reaction rather than defaulting to plain text. Never use an irrelevant reaction.',
     ...Object.keys(available).map(name=>':'+name+': '+EMOTE_GUIDE[name]),
     ...Object.keys(gifs).map(name=>':'+name+': '+GIF_GUIDE[name].mood));
   if(Object.keys(memories).length)rules.push('Memory artwork is a rare deliberate share from your fictional shared history, NOT a normal reaction. Use only when it makes a specific conversational point, surprises Hinami affectionately, recalls the pictured moment, or proudly shows her off. Prefer a brief relevant caption in your own voice; never invent factual details about the image. Most replies should not contain artwork.',
@@ -291,10 +318,10 @@ const INCOMING_EMOTES = Object.freeze({
   HikariHoshinaPenggolenbyMax: 'animated GIF of Penggoleng (meaning penguin), Hikari Hoshina, Hoshina and Hinami’s daughter, flapping her little penguin wings; a cute family reaction',
   HoshinaLaugh: 'laughter or amusement'
 });
-const incomingNames = new Map([...Object.entries(INCOMING_EMOTES),...Object.entries(MEDIA_GUIDE).map(([name,item])=>[name,item.mood])].map(([name,meaning])=>[name.toLowerCase(),meaning]));
+const incomingNames = new Map([...Object.entries(EMOTE_GUIDE),...Object.entries(INCOMING_EMOTES),...Object.entries(MEDIA_GUIDE).map(([name,item])=>[name,item.mood])].map(([name,meaning])=>[name.toLowerCase(),meaning]));
 export function interpretIncoming(value) {
   return String(value||'').replace(emoteToken,(raw,actual,alias)=>{
-    const name=actual||alias;
+    const name=approvedEmoteAlias(actual||alias)||actual||alias;
     const meaning=incomingNames.get(name.toLowerCase());
     return meaning ? ':'+name+': [emote meaning: '+meaning+']' : raw;
   });
@@ -307,7 +334,7 @@ const knownOtherShip = /^(?:naru(?:mi)?(?:hoshi(?:na)?|shina|shiro)|(?:hoshi(?:n
 export function shipSignals(value) {
   const text=String(value||'');
   // Ignore our own approved emotes before considering unknown compound aliases.
-  const stripped=text.replace(emoteToken,(raw,a,b)=>incomingNames.has((a||b).toLowerCase())?' ':(' '+(a||b)+' '));
+  const stripped=text.replace(emoteToken,(raw,a,b)=>incomingNames.has((approvedEmoteAlias(a||b)||a||b).toLowerCase())?' ':(' '+(a||b)+' '));
   const certain=new Set(),possible=new Set();
   for(const match of stripped.matchAll(/\b([A-Za-z]+)\s*(?:[×/]|[xX]\s+|\s+[xX])\s*([A-Za-z]+)\b/g)){
     const [,a,b]=match;
@@ -336,13 +363,13 @@ export function relationshipBoundary(context) {
   return base;
 }
 function emoteAliases(value) {
-  return gifAliases(value).replace(emoteToken,(raw,actual,alias)=>':'+(actual||alias)+':');
+  return gifAliases(value).replace(emoteToken,(raw,actual,alias)=>':'+(approvedEmoteAlias(actual||alias)||actual||alias)+':');
 }
 // Separate observation of a reaction from permission to send it.
 function reactionNames(value) {
   const result=new Set();
   gifAliases(value).replace(emoteToken,(raw,actual,alias)=>{
-    result.add(actual||alias);return raw;
+    result.add(approvedEmoteAlias(actual||alias)||actual||alias);return raw;
   });
   return [...result];
 }
@@ -354,7 +381,7 @@ function incomingContext(context) {
   const values=[context.current?.text,context.referenced?.text,...ownMedia.map(r=>r.text),...recent.map(r=>r.text)];
   for(const value of values) {
     for(const name of reactionNames(value)){
-      const meaning=incomingNames.get(name.toLowerCase());
+      const meaning=incomingNames.get((approvedEmoteAlias(name)||name).toLowerCase());
       // These are meanings of publicly visible media, not permission to send partner-only media.
       names.add(name+' = '+(meaning||'custom Discord emote; exact visual meaning unknown'));
     }
