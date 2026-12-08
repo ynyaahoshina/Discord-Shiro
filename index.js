@@ -151,7 +151,7 @@ function reactionPlan(message,random=Math.random,now=Date.now()) {
   if(random()>=rate)return null;
   let custom=[],fallback=[];
   if(sulking){
-    custom=['ShiroLuv1','ShiroLuv2','ShiroLoading','ShiroLurk1','ShiroGift2','HinamiShock','HinamiHeart','HoshinaLaugh'];fallback=['😏'];
+    custom=['ShiroWorkAngry','ShiroTypeAngry','ShiroLuv1','ShiroLuv2','ShiroLoading','ShiroLurk1','ShiroGift2','HinamiShock','HinamiHeart','HoshinaLaugh'];fallback=['😏'];
   }else if(/\b(?:congratulations|congrats|passed|promoted|achievement|finished|completed|got accepted|i won|we won|happy birthday)\b/i.test(line)){
     custom=['ShiroGift2','MaiFlower'];fallback=['🎉','👏'];
   }else if(/\b(?:hikari|peng+golen+g*|peng+goleng*)\b/i.test(line)){
@@ -159,7 +159,7 @@ function reactionPlan(message,random=Math.random,now=Date.now()) {
   }else if(partner&&/\b(?:i (?:really )?love (?:you|ya)|miss (?:you|ya)|kiss(?:es)?|good ?night|sweetheart|love you too)\b/i.test(line)){
     custom=['ShiroLuv1','ShiroLuv2','T_hoshinya','HinamiHeart'];fallback=['❤️','🥰'];
   }else if(partner&&/^(?:(?:ugh|omg|god)[,!\s]+)?(?:i (?:fucking )?hate (?:you+|u+)|fuck you+|(?:you(?:'re| are)?\s+)?(?:jerk|idiot|asshole|menace))[!.~\s]*$/i.test(line)){
-    custom=['HoshinaLaugh','T_hoshinya'];fallback=['😏','😂'];
+    custom=['ShiroTypeAngry','ShiroWorkAngry','HoshinaLaugh','T_hoshinya'];fallback=['😏','😂'];
   }else if(/\b(?:exhausted|overworked|so tired|no sleep|stressed|worried|sad|upset|rough day|bad day)\b/i.test(line)){
     custom=partner?['HinamiHeart','MaiFlower']:['MaiFlower'];fallback=partner?['🫂','❤️']:['🫂','💙'];
   }else if(/\b(?:narumi|germ narumi)\b/i.test(line)){
@@ -682,7 +682,7 @@ const requestTimeout = number('AI_REQUEST_TIMEOUT_MS', 15000, 90000);
 const totalTimeout = number('AI_TOTAL_TIMEOUT_MS', 45000, 120000);
 const modelCooldowns = new Map();
 if(configuredModel&&!defaultModels.includes(configuredModel))console.warn('[CONFIG] Superseding previous chat model with Super VL');
-console.log('[CONFIG] revision=large-standalone-emotes-v54 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
+console.log('[CONFIG] revision=angry-chibi-expressions-v55 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
 function safeModel(value) { return /^[a-zA-Z0-9._/-]+$/.test(value) ? value : '(invalid format)'; }
 const endpoint = (env.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '') + '/chat/completions';
 function safeError(value) {
@@ -995,7 +995,7 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
   context = {...context, previous:(context.previous||[]).filter(row=>!row.bot||row.voiceName||!sceneLeak(row.text)), referenced:context.referenced?.bot&&!context.referenced.voiceName&&sceneLeak(context.referenced.text)?null:context.referenced};
   console.log('[NOTION] Current author matches partner=' + isPartner);
   const petNameRules=babyCallsignRule({...context,quietMood},authorId);
-  const chibiRules=playfulSulking?'\nPLAYFUL PARTNER BANTER: If an approved emote is available, a cheeky Hoshina heart, lurk, loading or gift emote, or a fitting Hinami emote can be your entire response or accompany one brief remark. Enjoy the clearly unserious mock outrage; do not lecture or manufacture more irritation. If she is genuinely upset, stop the joke. A real refusal or breakup is not flirtation.':'\nPrefer your Hoshina chibi emotes and appropriate Hinami emotes over generic reactions when available; do not force them into ordinary conversation.';
+  const chibiRules=playfulSulking?'\nPLAYFUL PARTNER BANTER: If an approved emote is available, a cute mock-angry Hoshina desk or typing emote when she is needling you, a cheeky heart, lurk, loading or gift emote, or a fitting Hinami emote can be your entire response or accompany one brief remark. Enjoy the clearly unserious mock outrage; do not lecture or manufacture more irritation. If she is genuinely upset, stop the joke. A real refusal or breakup is not flirtation.':'\nPrefer your Hoshina chibi emotes and appropriate Hinami emotes over generic reactions when available; do not force them into ordinary conversation.';
   const topic = [context.current?.text, isFresh(context.referenced) ? context.referenced?.text : ''].filter(Boolean).join(' ');
   const social=context.initiative||context.ambient||context.current?.proxy?{options:{},rules:'No social commands or action markers on this initiative.'}:socialOptions(context,authorId,profile.partnerId,client.user.id);
   const initiativeRules=context.initiative?'\nYou are initiating a conversation with your established fictional partner, rather than replying to a message she just sent. The final user-role text is an internal scheduling cue, not her words. Choose a brief, natural in-character opening: a casual check-in, a relevant playful remark, a little flirtation or an interesting topic. Recent background contains only verified messages authored by Hinami, not the current utterance. Prefer a fresh check-in or affectionate opening. Never assert that you saw, heard, noticed, or remember her doing something, or tell her what she said earlier; ask an open question instead. Do not invent what she is doing, imply she has ignored you, demand a reply, guilt her, or mention scheduling or bot mechanics. Do not type any mention or name as a mandatory greeting; the app adds the actual ping. Send one conversational message with words, not just a reaction.':'';
