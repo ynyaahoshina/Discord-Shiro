@@ -114,10 +114,13 @@ export const EMOTE_GUIDE = Object.freeze({
   ShiroLuv1: 'Chibi Hoshina with floating hearts; fond amusement or a cheeky virtual kiss for Hinami. Partner only.',
   ShiroLurk1: 'Chibi Hoshina peeking from behind a wall; quietly watching, mock retreat or waiting for a reaction.',
   ShiroLoading: 'Chibi Hoshina with a loading bar; mock processing, confused amusement or playful disbelief.',
-  ShiroGift2: 'Chibi Hoshina with a gift and sparkles; friendly celebration or a playful virtual peace offering, not an actual delivery.'
+  ShiroGift2: 'Chibi Hoshina with a gift and sparkles; friendly celebration or a playful virtual peace offering, not an actual delivery.',
+  ShiroWorkAngry: 'Chibi Hoshina at his desk with an anger symbol; comic frustration with paperwork, irritating tasks or an obvious joke. Not genuine anger at a distressed member.',
+  ShiroTypeAngry: 'Chibi Hoshina angrily typing with little steam puffs; mock outrage, exaggerated protest or playfully typing a comeback when someone is messing with him. Never use against genuine distress or a serious refusal.',
+  ShiroWorkTired: 'Chibi Hoshina looking tired at his desk; weary amusement, relatable paperwork complaints or a playful expression of being worn out. An expressive reaction, not evidence that he is physically at work or currently on shift.'
 });
 export const PARTNER_EMOTES=Object.freeze(['T_hoshinya','HinamiHeart','HikariHoshinaPenggolenbyMax','ShiroLuv1','ShiroLuv2']);
-const appEmotePrefixes=Object.freeze({ShiroLuv2:'HoshinaSoshiro_Luv2',ShiroLuv1:'HoshinaSoshiro_Luv1',ShiroLurk1:'HoshinaSoshiro_Lurk1',ShiroLoading:'HoshinaSoshiro_LoadingCu',ShiroGift2:'HoshinaSoshiro_Gift2'});
+const appEmotePrefixes=Object.freeze({ShiroLuv2:'HoshinaSoshiro_Luv2',ShiroLuv1:'HoshinaSoshiro_Luv1',ShiroLurk1:'HoshinaSoshiro_Lurk1',ShiroLoading:'HoshinaSoshiro_LoadingCu',ShiroGift2:'HoshinaSoshiro_Gift2',ShiroWorkAngry:'HoshinaSoshiro_WorkAngry',ShiroTypeAngry:'HoshinaSoshiro_TypeAngry',ShiroWorkTired:'HoshinaSoshiro_WorkTired'});
 export function approvedEmoteAlias(value) {
   const name=String(value||'');
   const exact=Object.keys(EMOTE_GUIDE).find(key=>key.toLowerCase()===name.toLowerCase());
@@ -125,7 +128,7 @@ export function approvedEmoteAlias(value) {
   const lower=name.toLowerCase();
   for(const [alias,prefix] of Object.entries(appEmotePrefixes)){
     const start=prefix.replace(' ','').toLowerCase();
-    if(lower===start||lower.startsWith(start+'_')||alias==='ShiroLoading'&&/^hoshinasoshiro_loadingcu[a-z0-9_]*$/i.test(name))return alias;
+    if(lower===start||lower.startsWith(start+'_')||alias==='ShiroLoading'&&/^hoshinasoshiro_loadingcu[a-z0-9_]*$/i.test(name)||alias==='ShiroWorkAngry'&&/^hoshinasoshiro_workangr(?:y)?(?:\d+|_[a-z0-9_]*)?$/i.test(name)||['ShiroTypeAngry','ShiroWorkTired'].includes(alias)&&lower.startsWith(start)&&/^\d+$/.test(lower.slice(start.length)))return alias;
   }
   return '';
 }
@@ -304,7 +307,7 @@ export function emotePrompt(context) {
   if(!Object.keys(available).length&&!Object.keys(gifs).length&&!Object.keys(memories).length)
     return 'For this reply, use plain text without emojis, GIFs, images or emoticons. Express tone through your wording.';
   const rules=['Plain text is normal. Optionally choose at most ONE approved media alias for this message, never a raw URL.'];
-  if(eligible)rules.push('Prefer your own Hoshina chibi expressions and Hinami emotes when they suit the exchange, especially a teasing virtual peace offering or mock confusion during clearly playful partner sulking. A single expression can be the entire reply when it communicates the joke. Never use affectionate emotes to dismiss genuine distress, anger, a refusal or a serious breakup.','A server emote or reaction GIF may stand alone or accompany dialogue when genuinely fitting. Feel free to use a well-timed reaction to express amusement, affection, surprise or playful exasperation when it adds something to the exchange. This turn has been selected as a reaction opportunity: actively favor a fitting approved reaction rather than defaulting to plain text. Never use an irrelevant reaction.',
+  if(eligible)rules.push('Prefer your own Hoshina chibi expressions and Hinami emotes when they suit the exchange, especially a teasing virtual peace offering or mock confusion during clearly playful partner sulking. A single expression can be the entire reply when it communicates the joke. Use the work-themed angry expressions for comic frustration or mock protest, never to intimidate or escalate actual conflict. The tired desk expression can convey weary amusement without inventing a shift or claiming to be working. Never use affectionate emotes to dismiss genuine distress, anger, a refusal or a serious breakup.','A server emote or reaction GIF may stand alone or accompany dialogue when genuinely fitting. Feel free to use a well-timed reaction to express amusement, affection, surprise or playful exasperation when it adds something to the exchange. This turn has been selected as a reaction opportunity: actively favor a fitting approved reaction rather than defaulting to plain text. Never use an irrelevant reaction.',
     ...Object.keys(available).map(name=>':'+name+': '+EMOTE_GUIDE[name]),
     ...Object.keys(gifs).map(name=>':'+name+': '+GIF_GUIDE[name].mood));
   if(Object.keys(memories).length)rules.push('Memory artwork is a rare deliberate share from your fictional shared history, NOT a normal reaction. Use only when it makes a specific conversational point, surprises Hinami affectionately, recalls the pictured moment, or proudly shows her off. Prefer a brief relevant caption in your own voice; never invent factual details about the image. Most replies should not contain artwork.',
