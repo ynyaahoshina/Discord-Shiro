@@ -73,6 +73,72 @@ function rememberVoice(message,voice){
   if(voiceTranscripts.size>200)voiceTranscripts.delete(voiceTranscripts.keys().next().value);
 }
 const ambientLast=new Map();
+// Reply targets are routing evidence, not the identity of the current author.
+function addressedElsewhere(message,referenced,botId,direct=false){
+  if(direct)return false;
+  if(message.reference?.messageId)return !referenced||Boolean(referenced.webhookId)||referenced.author?.id!==botId;
+  const raw=String(message.content||'');
+  if([...raw.matchAll(/<@!?(\d{17,20})>/g)].some(m=>m[1]!==botId))return true;
+  if(/^\s*(?:hey|hi|hello|yo|good\s+(?:morning|night|evening))[\s,]+(?:hinami|hina|ynaa*|ynyaa+|gel|indie|max|carrot|dude|girl|bro|bestie)\b/i.test(raw))return true;
+  if(/^\s*(?:hinami|hina|ynaa*|ynyaa+|gel|indie|max|carrot)\s*[,!?:]/i.test(raw))return true;
+  // Without a self-address or third-person subject, a second-person check-in
+  // from another member is ambiguous. Do not answer it on someone else's behalf.
+  if(message.author?.id!==verifiedPartnerId&&!/\b(?:soshiro|hoshina|shiro|shina|vice[- ]captain)\b/i.test(raw)&&
+    /\b(?:we miss you|i miss you|hope you(?:'re| are|re)|are you (?:okay|alright|ok)|how are you|you doing (?:okay|alright)|worried (?:about you|cause)|get(?:ting)? (?:some )?rest)\b/i.test(raw))return true;
+  return false;
+}
+function addresseeCorrection(value){
+  const line=String(value||'').replace(/[’‘]/g,"'");
+  return /\b(?:(?:we|i)(?:'re|'m| are| am|re|m)?\s+(?:were\s+)?not\s+(?:talking|speaking|replying|referring|addressing)\s+(?:to\s+)?you|(?:wasn't|weren't|was not|were not|wasnt|werent)\s+(?:talking|speaking|replying)\s+to\s+you|(?:that|this|it)\s+(?:wasn't|was not|isn't|is not|wasnt|isnt)\s+(?:for|addressed to|about)\s+you|wrong (?:person|recipient|addressee)|(?:you(?:'ve| have)?\s+)?(?:mixed|mixing|mistook|mistaken|confused)\s+(?:me|her|him|us)\s+(?:up\s+)?(?:with|for|as)\b)/i.test(line);
+}
+function scopedMemberHistory(rows,authorId){
+  const source=rows||[],byId=new Map(source.filter(r=>r.id).map(r=>[r.id,r]));
+  return source.filter(row=>!row.system&&(!row.bot?row.authorId===authorId:
+    Boolean(row.replyTo&&byId.get(row.replyTo)?.authorId===authorId&&!byId.get(row.replyTo)?.bot)));
+}
+function wrongMemberCallback(value){
+  const line=String(value||'').replace(/[’‘]/g,"'");
+  // Avoid invented personal callbacks in nonpartner conversations. Neutral
+  // current-message responses and third-person discussion remain available.
+  return /(?:^|[.!?\n]\s*|,\s*)(?:hey[,\s]+)?(?:hina(?:mi)?|ynaa*|ynyaa+|little shrimp|shrimp|sweetheart|my love|darling)\s*[,!?.]/i.test(line)||
+    /\b(?:you|ya|your)\b[^.!?\n]{0,95}\b(?:earlier|yesterday|last night|the other day|last time|last week|before|again)\b/i.test(line)&&/\b(?:sounded|said|told|mentioned|seemed|looked|felt|worked|working|shifts?|sleep|slept|tired|wiped out|exhausted|seminar|ate|eaten|hurt|sick|worried|hospital|driv(?:e|ing)|rid(?:e|ing))\b/i.test(line);
+}
+const mixupApology="Sorry, Indie. I mistook your message to Hinami for one to me, then mixed up who I was talking to again. My mistake.";
+function screenshotMixupTarget(rows,botId){
+  const byId=new Map(rows.map(m=>[m.id,m]));
+  if(rows.some(m=>m.author?.id===botId&&String(m.content||'')===mixupApology))return null;
+  const wrong=rows.find(m=>m.author?.id===botId&&/\bjust jumped in because Indie mentioned you\b/i.test(String(m.content||'')));
+  const correction=wrong&&byId.get(wrong.reference?.messageId);
+  const initial=rows.find(m=>m.author?.id===botId&&/\bI'm fine, Indie\. Just catching my breath after a rough stretch\b/i.test(String(m.content||'').replace(/[’‘]/g,"'")));
+  return initial&&correction&&!correction.author?.bot&&addresseeCorrection(correction.content)?correction:null;
+}
+let mixupApologyAttempted=false;
+async function repairScreenshotMixup(){
+  // One specific incident on Dec 17 Philippine time. No public test labels.
+  if(mixupApologyAttempted||manilaDate()!=='2026-12-17'||!initiativeChannel||!channels.has(initiativeChannel)||!client.isReady()||busy||waitingDirect>0)return;
+  mixupApologyAttempted=true;busy=true;
+  try{
+    const channel=await client.channels.fetch(initiativeChannel);
+    if(!channel?.isTextBased()||!guilds.has(channel.guildId))return;
+    let before,rows=[],verified=false;
+    const midnight=Date.parse('2026-12-17T00:00:00+08:00');
+    for(let page=0;page<10;page++){
+      const batch=await channel.messages.fetch({limit:100,...(before?{before}:{}),cache:false});
+      const entries=[...batch.values()].sort((a,b)=>BigInt(a.id)>BigInt(b.id)?-1:1);
+      rows.push(...entries);
+      if(entries.length<100||entries.at(-1)?.createdTimestamp<midnight){verified=true;break;}
+      if(before===entries.at(-1).id)break;
+      before=entries.at(-1).id;
+    }
+    if(!verified)return;
+    const target=screenshotMixupTarget(rows,client.user.id);
+    if(!target||target.createdTimestamp<midnight)return;
+    await target.reply({content:mixupApology,allowedMentions:{parse:[],repliedUser:false},nonce:'mixup-20261217',enforceNonce:true});
+    console.log('[ROUTING] Incident apology delivered');
+  }catch(error){console.warn('[ROUTING] Incident apology unavailable: '+safeError(error.name));}
+  finally{busy=false;}
+}
+
 function ambientCategory(text,authorId='',referencedAuthorId='',partnerNameMention=false) {
   const line=String(text||'').replace(/[’‘]/g,"'");
   if(voiceBoundary(line)||/\b(?:not (?:talking|messaging) (?:to|with) you|(?:don't|do not) (?:respond|reply|interject)|developer mode|secret test|api|railway|github|code|coding|implement(?:ing|ation)?|bug|bot setup|error logs?)\b/i.test(line))return '';
@@ -682,7 +748,7 @@ const requestTimeout = number('AI_REQUEST_TIMEOUT_MS', 15000, 90000);
 const totalTimeout = number('AI_TOTAL_TIMEOUT_MS', 45000, 120000);
 const modelCooldowns = new Map();
 if(configuredModel&&!defaultModels.includes(configuredModel))console.warn('[CONFIG] Superseding previous chat model with Super VL');
-console.log('[CONFIG] revision=unlabeled-concern-checkin-v56.2 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
+console.log('[CONFIG] revision=recipient-routing-v57 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
 function safeModel(value) { return /^[a-zA-Z0-9._/-]+$/.test(value) ? value : '(invalid format)'; }
 const endpoint = (env.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '') + '/chat/completions';
 function safeError(value) {
@@ -977,13 +1043,14 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
     return {primary:acknowledgment,followup:''};
   }
   const profile = await loadPersonality();
-  const isPartner = Boolean(profile.partnerId && authorId === profile.partnerId);
+  const isPartner = Boolean(profile.partnerId === verifiedPartnerId && authorId === verifiedPartnerId && !context.current?.proxy);
   if(context.initiative&&!isPartner)throw new Error('Daily initiative partner verification failed');
   const allowPrivateLore = isPartner && privateLoreChannels.has(channelId);
   const audioDiscussion=Boolean(context.referenced?.bot&&context.referenced.voiceName)||/\b(?:voice (?:notes?|messages?|recordings?|clips?)|voicemail|recordings?|audio|mp3)\b/i.test(context.current?.text||'');
   const voiceRequested=(!vision.present||context.forceKind==='voice')&&(!audioDiscussion||context.forceKind==='voice'||requestKind(context.current?.text)==='voice')&&dynamicVoiceEligible({...context,isPartner});
   if(context.initiative)context={...context,previous:partnerInitiativeHistory(context.previous),referenced:null};
   else if(voiceRequested&&isPartner)context={...context,previous:partnerVoiceHistory(context.previous)};
+  else if(!isPartner)context={...context,previous:scopedMemberHistory(context.previous,authorId)};
   const voiceKey=!context.partnerAbsence&&!audioDiscussion&&!vision.present&&!context.ambient&&!voiceRequested&&!context.forceKind&&!context.secretWaiting&&(!context.initiative||!ttsReady())?chooseVoice({...context,isPartner}):'';
   if(voiceKey)return {voiceKey,primary:'',followup:''};
   const mediaOverride=isPartner&&['gif','emote'].includes(context.forceKind);
@@ -1026,6 +1093,7 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
     if(context.ambient)messages[0].content+='\n'+ambientRules;
     messages[0].content+='\nEMOTE CHAT: Occasionally, when approved media is available and a single expression fully communicates a natural reaction to the latest message (e.g. a joke, playful sulking, a cute gesture or harmless surprise), you may send ONLY one approved custom emote alias as the entire primary response. No filler, caption or follow-up is needed. Use this sparingly; a substantive question, factual request, important update, serious concern or genuine boundary deserves words. Never use an emote to dodge a question. If you choose dialogue and an emote, put the alias at the beginning or end; the app may send it separately at larger size. Do not output extra emotes or invent aliases.';
     messages[0].content+=speakerAttributionRules+petNameRules+chibiRules+distanceContinuity(isPartner)+'\nFINAL CHAT STYLE: Natural conversation comes first. Do not force a punchline, comparison, exaggerated metaphor or teasing remark. A plain relevant response is enough. If somebody likes or defends something, acknowledge it and move on instead of repeatedly mocking it. Keep Hoshina’s own opinions and wit; do not imitate generic internet captions or stock AI constructions. If an optional second message adds no new thought, omit it. Apply this equally to image replies and voice scripts.';
+    if(!isPartner)messages[0].content+='\nIDENTITY LOCK: You are speaking ONLY to the current authenticated nonpartner member. Their message is not from Hinami. Hinami is a separate third person. Do not use her nicknames, personal health, work, schedule, fatigue, relationship history or past messages as facts about this member. Do not assume a quoted message or another person’s greeting was directed to you. Do not volunteer personal callbacks to earlier fatigue or shifts. Reply to the actual words or skip an ambiguous ambient turn. If corrected about who was addressed, apologize once and stop.';
     if(Object.hasOwn(familiarMemberNames,authorId))messages[0].content+='\nThe verified current member is '+familiarMemberNames[authorId]+'. Use that familiar name when a name is naturally needed, not their Discord username or display name. They are a familiar server member, not your romantic partner. Existing social action permissions still apply.';
     if(context.initiative){messages[0].content+='\nFINAL INITIATIVE RULE: The recipient is Hinami, but no person just spoke. The final user message is an internal scheduling cue, not chat from her. Do not make historical claims about her actions or words. Ask a neutral question or express your own affection instead.';}
     messages[0].content+=partnerConcernRules(context,isPartner);
@@ -1078,7 +1146,7 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
       if(!raw||internalVoiceMarker(raw)||rawSocialOutput(raw)||leakedOutput(raw,messages[0]?.content||'')||sceneLeak(raw)||transcriptOutput(raw,ctx))return '';
       const cleaned=remoteChatTrim(clean(raw,truncated));
       const rendered=renderApprovedEmotes(ctx.forceKind?cleaned:conversationalTrim(cleaned),ctx);
-      if(!rendered||recycled(rendered,ctx)||(isPartner&&wrongPartnerAddress(rendered)))return '';
+      if(!rendered||recycled(rendered,ctx)||(isPartner&&wrongPartnerAddress(rendered))||(!isPartner&&wrongMemberCallback(rendered)))return '';
       return rendered;
     };
     let primary=valid(separated.primary,context,separated.primaryTruncated);
@@ -1367,8 +1435,8 @@ client.once(Events.ClientReady, c => {
   console.log('[AI] Active model=' + model + ' endpoint=' + new URL(endpoint).origin + new URL(endpoint).pathname);
   if(initiativeChannel&&channels.has(initiativeChannel)){
     console.log('[INITIATIVE] Enabled for existing allowed channel; up to three per Philippine calendar day, morning/afternoon/evening');
-    setInterval(()=>{void runAbsenceToneTest().then(()=>dailyInitiative());},30000);
-    void runAbsenceToneTest().then(()=>dailyInitiative());
+    setInterval(()=>{void repairScreenshotMixup().then(()=>runAbsenceToneTest()).then(()=>dailyInitiative());},30000);
+    void repairScreenshotMixup().then(()=>runAbsenceToneTest()).then(()=>dailyInitiative());
   }else console.warn('[INITIATIVE] Disabled: multiple allowed channels or invalid initiative channel; set DAILY_INITIATIVE_CHANNEL_ID to the intended allowed channel');
 });
 client.on(Events.MessageCreate, async m => {
@@ -1400,9 +1468,14 @@ client.on(Events.MessageCreate, async m => {
     const modeCommand=partnerTurn&&/^(?:enter|end) developer mode$/i.test(raw.trim());
     const exactSecret=partnerTurn&&Boolean(secretPhrase)&&raw===secretPhrase;
     const addressed=direct||isReply;
+    if(addresseeCorrection(raw)&&(addressed||/\b(?:soshiro|hoshina|shiro|shina)\b/i.test(raw))){
+      if(!/\b(?:don't|do not|stop)\s+(?:reply|respond|message|talk)\b/i.test(raw))await m.reply({content:"Sorry, I misread who you were talking to. My mistake.",allowedMentions:{parse:[],repliedUser:false}});
+      return;
+    }
+    const elsewhere=addressedElsewhere(m,referenced,client.user.id,direct);
     const testRequest=partnerTurn&&testing.developer&&Boolean(requestKind(raw));
     const secretContinuation=partnerTurn&&testing.secret&&Boolean(requestKind(raw)||/^(?:pretty please|please|gimme|one more|okay then gimme|nevermind|never mind|cancel|stop)[.!?]*$/i.test(raw.trim()));
-    const ambient=!addressed&&!modeCommand&&!exactSecret&&!testRequest&&!secretContinuation&&!testing.developer&&!testing.secret&&ambientEligible(raw|| (visionEnabled&&partnerTurn&&imageAttachmentInfo(m).images.length?'[shared a picture]':''),m.channelId,Date.now(),Math.random,speakerId,referenced?messageSpeakerId(referenced):'',Boolean(m.mentions?.users?.has(verifiedPartnerId)));
+    const ambient=!elsewhere&&!addressed&&!modeCommand&&!exactSecret&&!testRequest&&!secretContinuation&&!testing.developer&&!testing.secret&&ambientEligible(raw|| (visionEnabled&&partnerTurn&&imageAttachmentInfo(m).images.length?'[shared a picture]':''),m.channelId,Date.now(),Math.random,speakerId,referenced?messageSpeakerId(referenced):'',Boolean(m.mentions?.users?.has(verifiedPartnerId)));
     if(!addressed&&!modeCommand&&!exactSecret&&!testRequest&&!secretContinuation&&!ambient)return;
     if(modeCommand){
       const command=testingControl(testing,raw,m.author.id);
