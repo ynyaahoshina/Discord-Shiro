@@ -94,14 +94,20 @@ function addresseeCorrection(value){
 function scopedMemberHistory(rows,authorId){
   const source=rows||[],byId=new Map(source.filter(r=>r.id).map(r=>[r.id,r]));
   return source.filter(row=>!row.system&&(!row.bot?row.authorId===authorId:
-    Boolean(row.replyTo&&byId.get(row.replyTo)?.authorId===authorId&&!byId.get(row.replyTo)?.bot)));
+    Boolean(row.replyTo&&byId.get(row.replyTo)?.authorId===authorId&&!byId.get(row.replyTo)?.bot&&!wrongMemberCallback(row.text))));
 }
 function wrongMemberCallback(value){
   const line=String(value||'').replace(/[’‘]/g,"'");
-  // Avoid invented personal callbacks in nonpartner conversations. Neutral
-  // current-message responses and third-person discussion remain available.
-  return /(?:^|[.!?\n]\s*|,\s*)(?:hey[,\s]+)?(?:hina(?:mi)?|ynaa*|ynyaa+|little shrimp|shrimp|sweetheart|my love|darling)\s*[,!?.]/i.test(line)||
-    /\b(?:you|ya|your)\b[^.!?\n]{0,95}\b(?:earlier|yesterday|last night|the other day|last time|last week|before|again)\b/i.test(line)&&/\b(?:sounded|said|told|mentioned|seemed|looked|felt|worked|working|shifts?|sleep|slept|tired|wiped out|exhausted|seminar|ate|eaten|hurt|sick|worried|hospital|driv(?:e|ing)|rid(?:e|ing))\b/i.test(line);
+  const wrongVocative=/(?:^|[.!?\n]\s*|,\s*)(?:hey[,\s]+)?(?:hina(?:mi)?|ynaa*|ynyaa+|little shrimp|shrimp|sweetheart|my love|darling)(?:\s*[,!?.]|\s+(?:are|you|ya|how|what|why|where|when|listen|look|come|tell|please|don't|stop)\b|$)/i;
+  const personalSubject=/\b(?:you|ya|your|yer)\b/i;
+  const personalTopic=/\b(?:sounded|said|told|mentioned|seemed|looked|felt|worked|working|shifts?|sleep|slept|tired|wiped out|exhausted|seminar|ate|eaten|hurt|sick|worried|hospital|driv(?:e|ing)|rid(?:e|ing))\b/i;
+  const historic=/\b(?:earlier|yesterday|last night|the other day|last time|last week|before|again|recently|lately)\b/i;
+  const impliedHistory=/\b(?:you|ya)(?:'ve| have| must have| must've| must be| were| been| had| sounded| seemed| looked| said| told| mentioned)\b[^.!?\n]{0,100}\b(?:shifts?|seminar|work(?:ed|ing)?|sleep|slept|tired|exhausted|wiped out|sick|hospital|hurt|ate|eaten)\b/i;
+  const attributedSchedule=/\b(?:your|yer|those|all those)\s+(?:long\s+|recent\s+|rough\s+|night\s+|hospital\s+|work\s+)*(?:shifts?|seminar|work schedule|hospital duty)\b/i;
+  // Conservative for nonpartners: do not recycle or invent personal history.
+  // Current-message sympathy without a personal callback remains available.
+  return wrongVocative.test(line)||impliedHistory.test(line)||attributedSchedule.test(line)||
+    line.split(/[.!?\n]+/).some(part=>personalSubject.test(part)&&personalTopic.test(part)&&historic.test(part));
 }
 const oldMixupApology="Sorry, Indie. I mistook your message to Hinami for one to me, then mixed up who I was talking to again. My mistake.";
 const mixupApology="You're right. Indie was talking to Hinami, not me. Then I mixed you up with her too. Sorry about that.";
@@ -752,7 +758,7 @@ const requestTimeout = number('AI_REQUEST_TIMEOUT_MS', 15000, 90000);
 const totalTimeout = number('AI_TOTAL_TIMEOUT_MS', 45000, 120000);
 const modelCooldowns = new Map();
 if(configuredModel&&!defaultModels.includes(configuredModel))console.warn('[CONFIG] Superseding previous chat model with Super VL');
-console.log('[CONFIG] revision=recipient-routing-v57.1 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
+console.log('[CONFIG] revision=recipient-routing-v57.2 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
 function safeModel(value) { return /^[a-zA-Z0-9._/-]+$/.test(value) ? value : '(invalid format)'; }
 const endpoint = (env.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '') + '/chat/completions';
 function safeError(value) {
@@ -1054,7 +1060,12 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
   const voiceRequested=(!vision.present||context.forceKind==='voice')&&(!audioDiscussion||context.forceKind==='voice'||requestKind(context.current?.text)==='voice')&&dynamicVoiceEligible({...context,isPartner});
   if(context.initiative)context={...context,previous:partnerInitiativeHistory(context.previous),referenced:null};
   else if(voiceRequested&&isPartner)context={...context,previous:partnerVoiceHistory(context.previous)};
-  else if(!isPartner)context={...context,previous:scopedMemberHistory(context.previous,authorId)};
+  else if(!isPartner){
+    const previous=scopedMemberHistory(context.previous,authorId);
+    const unsafeRef=context.referenced?.bot&&wrongMemberCallback(context.referenced.text);
+    console.log('[IDENTITY] Nonpartner scoped history rows='+previous.length+' omitted='+(Math.max(0,(context.previous||[]).length-previous.length))+' staleReferenceOmitted='+Boolean(unsafeRef));
+    context={...context,previous,referenced:unsafeRef?null:context.referenced};
+  }
   const voiceKey=!context.partnerAbsence&&!audioDiscussion&&!vision.present&&!context.ambient&&!voiceRequested&&!context.forceKind&&!context.secretWaiting&&(!context.initiative||!ttsReady())?chooseVoice({...context,isPartner}):'';
   if(voiceKey)return {voiceKey,primary:'',followup:''};
   const mediaOverride=isPartner&&['gif','emote'].includes(context.forceKind);
@@ -1150,7 +1161,8 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
       if(!raw||internalVoiceMarker(raw)||rawSocialOutput(raw)||leakedOutput(raw,messages[0]?.content||'')||sceneLeak(raw)||transcriptOutput(raw,ctx))return '';
       const cleaned=remoteChatTrim(clean(raw,truncated));
       const rendered=renderApprovedEmotes(ctx.forceKind?cleaned:conversationalTrim(cleaned),ctx);
-      if(!rendered||recycled(rendered,ctx)||(isPartner&&wrongPartnerAddress(rendered))||(!isPartner&&wrongMemberCallback(rendered)))return '';
+      if(!rendered||recycled(rendered,ctx)||(isPartner&&wrongPartnerAddress(rendered)))return '';
+      if(!isPartner&&wrongMemberCallback(rendered)){console.log('[IDENTITY] Rejected unsafe member callback or vocative');return '';}
       return rendered;
     };
     let primary=valid(separated.primary,context,separated.primaryTruncated);
@@ -1477,6 +1489,7 @@ client.on(Events.MessageCreate, async m => {
       return;
     }
     const elsewhere=addressedElsewhere(m,referenced,client.user.id,direct);
+    if(elsewhere&&!addressed)console.log('[ROUTING] Suppressed ambient reply: addressed elsewhere or ambiguous recipient');
     const testRequest=partnerTurn&&testing.developer&&Boolean(requestKind(raw));
     const secretContinuation=partnerTurn&&testing.secret&&Boolean(requestKind(raw)||/^(?:pretty please|please|gimme|one more|okay then gimme|nevermind|never mind|cancel|stop)[.!?]*$/i.test(raw.trim()));
     const ambient=!elsewhere&&!addressed&&!modeCommand&&!exactSecret&&!testRequest&&!secretContinuation&&!testing.developer&&!testing.secret&&ambientEligible(raw|| (visionEnabled&&partnerTurn&&imageAttachmentInfo(m).images.length?'[shared a picture]':''),m.channelId,Date.now(),Math.random,speakerId,referenced?messageSpeakerId(referenced):'',Boolean(m.mentions?.users?.has(verifiedPartnerId)));
