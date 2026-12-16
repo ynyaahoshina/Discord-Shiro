@@ -103,18 +103,22 @@ function wrongMemberCallback(value){
   return /(?:^|[.!?\n]\s*|,\s*)(?:hey[,\s]+)?(?:hina(?:mi)?|ynaa*|ynyaa+|little shrimp|shrimp|sweetheart|my love|darling)\s*[,!?.]/i.test(line)||
     /\b(?:you|ya|your)\b[^.!?\n]{0,95}\b(?:earlier|yesterday|last night|the other day|last time|last week|before|again)\b/i.test(line)&&/\b(?:sounded|said|told|mentioned|seemed|looked|felt|worked|working|shifts?|sleep|slept|tired|wiped out|exhausted|seminar|ate|eaten|hurt|sick|worried|hospital|driv(?:e|ing)|rid(?:e|ing))\b/i.test(line);
 }
-const mixupApology="Sorry, Indie. I mistook your message to Hinami for one to me, then mixed up who I was talking to again. My mistake.";
+const oldMixupApology="Sorry, Indie. I mistook your message to Hinami for one to me, then mixed up who I was talking to again. My mistake.";
+const mixupApology="You're right. Indie was talking to Hinami, not me. Then I mixed you up with her too. Sorry about that.";
 function screenshotMixupTarget(rows,botId){
   const byId=new Map(rows.map(m=>[m.id,m]));
-  if(rows.some(m=>m.author?.id===botId&&String(m.content||'')===mixupApology))return null;
+  const initial=rows.find(m=>m.author?.id===botId&&/\bI'm fine, Indie\. Just catching my breath after a rough stretch\b/i.test(String(m.content||'').replace(/[’‘]/g,"'")));
+  if(!initial)return null;
   const wrong=rows.find(m=>m.author?.id===botId&&/\bjust jumped in because Indie mentioned you\b/i.test(String(m.content||'')));
   const correction=wrong&&byId.get(wrong.reference?.messageId);
-  const initial=rows.find(m=>m.author?.id===botId&&/\bI'm fine, Indie\. Just catching my breath after a rough stretch\b/i.test(String(m.content||'').replace(/[’‘]/g,"'")));
-  return initial&&correction&&!correction.author?.bot&&addresseeCorrection(correction.content)?correction:null;
+  if(!correction||correction.author?.bot||correction.webhookId||!addresseeCorrection(correction.content)||correction.reference?.messageId!==initial.id)return null;
+  if(rows.some(m=>m.author?.id===botId&&m.reference?.messageId===correction.id&&String(m.content||'')===mixupApology))return null;
+  // Only edit the previous bot-authored apology attached to the actual correction.
+  // Never send a new apology or infer the corrector's name from the earlier speaker.
+  return rows.find(m=>m.author?.id===botId&&m.reference?.messageId===correction.id&&String(m.content||'')===oldMixupApology)||null;
 }
 let mixupApologyAttempted=false;
 async function repairScreenshotMixup(){
-  // One specific incident on Dec 17 Philippine time. No public test labels.
   if(mixupApologyAttempted||manilaDate()!=='2026-12-17'||!initiativeChannel||!channels.has(initiativeChannel)||!client.isReady()||busy||waitingDirect>0)return;
   mixupApologyAttempted=true;busy=true;
   try{
@@ -133,9 +137,9 @@ async function repairScreenshotMixup(){
     if(!verified)return;
     const target=screenshotMixupTarget(rows,client.user.id);
     if(!target||target.createdTimestamp<midnight)return;
-    await target.reply({content:mixupApology,allowedMentions:{parse:[],repliedUser:false},nonce:'mixup-20261217',enforceNonce:true});
-    console.log('[ROUTING] Incident apology delivered');
-  }catch(error){console.warn('[ROUTING] Incident apology unavailable: '+safeError(error.name));}
+    await target.edit({content:mixupApology,allowedMentions:{parse:[],repliedUser:false}});
+    console.log('[ROUTING] Existing apology corrected without a new message');
+  }catch(error){console.warn('[ROUTING] Incident apology edit unavailable: '+safeError(error.name));}
   finally{busy=false;}
 }
 
@@ -748,7 +752,7 @@ const requestTimeout = number('AI_REQUEST_TIMEOUT_MS', 15000, 90000);
 const totalTimeout = number('AI_TOTAL_TIMEOUT_MS', 45000, 120000);
 const modelCooldowns = new Map();
 if(configuredModel&&!defaultModels.includes(configuredModel))console.warn('[CONFIG] Superseding previous chat model with Super VL');
-console.log('[CONFIG] revision=recipient-routing-v57 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
+console.log('[CONFIG] revision=recipient-routing-v57.1 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
 function safeModel(value) { return /^[a-zA-Z0-9._/-]+$/.test(value) ? value : '(invalid format)'; }
 const endpoint = (env.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '') + '/chat/completions';
 function safeError(value) {
