@@ -682,7 +682,7 @@ const requestTimeout = number('AI_REQUEST_TIMEOUT_MS', 15000, 90000);
 const totalTimeout = number('AI_TOTAL_TIMEOUT_MS', 45000, 120000);
 const modelCooldowns = new Map();
 if(configuredModel&&!defaultModels.includes(configuredModel))console.warn('[CONFIG] Superseding previous chat model with Super VL');
-console.log('[CONFIG] revision=partner-absence-concern-v56 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
+console.log('[CONFIG] revision=absence-tone-test-v56.1 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
 function safeModel(value) { return /^[a-zA-Z0-9._/-]+$/.test(value) ? value : '(invalid format)'; }
 const endpoint = (env.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '') + '/chat/completions';
 function safeError(value) {
@@ -1232,6 +1232,7 @@ function noConcernContact(value) {
 }
 function partnerConcernRules(context,isPartner) {
   if(!isPartner||!context.partnerAbsence||context.forceKind||context.secretWaiting)return '';
+  if(context.absenceTest)return '\nABSENCE TONE TEST: This is a developer-requested, explicitly labeled simulation of a 48-hour absence, not a verified claim about the recipient’s current activity. Demonstrate the same calm, noticeably concerned Hoshina check-in you would send in that hypothetical situation. Write a brief natural message asking how she is doing. No guilt, demands, pressure, invented emergency, physical visit, exact claim of elapsed time, or angry emotes. Do not mention test mechanics in your dialogue; the application labels it. Text only.';
   if(context.initiative)return '\nABSENCE CHECK-IN: Verified thread history confirms Hinami has not posted in this thread for over 48 hours. This is only about her activity here; you do not know her whereabouts, wellbeing or why she was away. Sound noticeably but calmly concerned, in Hoshina’s usual relaxed, direct voice. A brief check-in asking whether she is doing okay is enough. If recording, use a subdued, concerned delivery with a natural pause. Do not imply danger, abandonment, surveillance or that she owes a reply; no guilt, demands, repeated questions or claims that you suffered because she was absent. No angry or teasing emotes. Do not state an exact duration beyond what is verified. This is a verified absence fact, not an invented recollection.';
   return '\nRETURN AFTER ABSENCE: Verified thread history shows Hinami was away from this thread for over 48 hours before returning. If it fits the current conversation, sound quietly relieved and a little concerned, perhaps ask how she has been. Answer her actual message first if important. Do not demand an explanation, guilt her, assume she was in danger, or make every subsequent reply about the absence. No angry or teasing emotes on this check-in.';
 }
@@ -1242,10 +1243,61 @@ function recentPartnerConversation(previous,partnerId,botId,now) {
     if(now-r.timestamp>=initiativeQuietMs||r.timestamp>now)return false;
     const target=byId.get(r.replyTo);
     if(r.authorId===partnerId)return (r.mentionedIds||[]).includes(botId)||target?.bot;
-    if(r.bot)return target?.authorId===partnerId||(r.mentionedIds||[]).includes(partnerId);
+    if(r.bot)return !String(r.text||'').startsWith('-# Absence tone test · ')&&(target?.authorId===partnerId||(r.mentionedIds||[]).includes(partnerId));
     return false;
   });
 }
+// Explicit, date-scoped deployment test. Never modifies partner activity,
+ // scheduled slots, or concernSent. A visible marker prevents restart duplicates.
+function absenceTestToken(value,today=manilaDate()){
+  const token=String(value||'').trim();
+  return /^\d{8}-[a-zA-Z0-9]{1,8}$/.test(token)&&token.startsWith(today.replace(/-/g,'')+'-')?token:'';
+}
+const absenceTestMarker=token=>'-# Absence tone test · '+token;
+async function absenceTestHistory(channel,token,botId,today){
+  let before,previous=[];
+  const midnight=Date.parse(today+'T00:00:00+08:00');
+  for(let page=0;page<10;page++){
+    const batch=await channel.messages.fetch({limit:100,...(before?{before}:{}),cache:false});
+    const entries=[...batch.values()].sort((a,b)=>BigInt(a.id)>BigInt(b.id)?-1:1);
+    if(entries.some(m=>m.author?.id===botId&&String(m.content||'').split('\n')[0]===absenceTestMarker(token)))return {already:true,verified:true,previous:[]};
+    if(page===0)previous=(await allowedHistory(entries)).reverse().map(record);
+    if(entries.length<100||entries.at(-1)?.createdTimestamp<midnight)return {already:false,verified:true,previous};
+    if(before===entries.at(-1).id)break;
+    before=entries.at(-1).id;
+  }
+  return {already:false,verified:false,previous:[]};
+}
+let absenceTestAttempted=false;
+async function runAbsenceToneTest(){
+  const today=manilaDate(),token=absenceTestToken(env.SHIRO_ABSENCE_TEST,today);
+  if(!token||absenceTestAttempted||!initiativeChannel||!channels.has(initiativeChannel)||!client.isReady()||busy||waitingDirect>0||!nimCapacity(true))return;
+  if(day!==today){day=today;used=0;}
+  if(used>=ambientDailyLimit())return;
+  absenceTestAttempted=true;
+  busy=true;
+  try{
+    const profile=await loadPersonality();
+    if(profile.partnerId!==verifiedPartnerId)return;
+    const channel=await client.channels.fetch(initiativeChannel);
+    if(!channel?.isTextBased()||!guilds.has(channel.guildId)||typeof channel.send!=='function')return;
+    const history=await absenceTestHistory(channel,token,client.user.id,today);
+    if(history.already||!history.verified){console.log('[ABSENCE TEST] Already delivered or history unverified');return;}
+    const status=await checkPartnerAbsence(channel,Date.now(),null,verifiedPartnerId);
+    const current={id:'',authorId:verifiedPartnerId,author:verifiedPartnerName,timestamp:Date.now(),bot:false,text:'Internal test cue: generate a hypothetical concerned check-in after a 48-hour absence.'};
+    used++;
+    const answer=await generate({previous:[],current,referenced:null,initiative:true,partnerAbsence:true,absenceTest:true,voiceInitiative:false},verifiedPartnerId,initiativeChannel,channel.guild,false);
+    if(manilaDate()!==today)return;
+    if(!answer?.primary||answer.voice||answer.voiceKey||answer.actionTarget){console.warn('[ABSENCE TEST] No usable text generated');return;}
+    const body=answer.primary.replace(/<@!?\d+>|<@&\d+>|@everyone|@here/gi,'').trim();
+    if(!body||emojiOnly(body))return;
+    // The label precedes the mention, so normal daily-ping accounting ignores it.
+    await channel.send({content:absenceTestMarker(token)+'\n<@'+verifiedPartnerId+'> '+body,allowedMentions:{parse:[],users:[verifiedPartnerId],repliedUser:false},nonce:'abs-'+token,enforceNonce:true});
+    console.log('[ABSENCE TEST] Delivered one test; real 48h absence verified='+status.confirmed);
+  }catch(error){console.warn('[ABSENCE TEST] Failed: '+safeError(error.name));}
+  finally{busy=false;}
+}
+
 async function dailyInitiative() {
   if(!initiativeChannel||!channels.has(initiativeChannel)||!client.isReady())return;
   const now=Date.now(),today=manilaDate(now);
@@ -1312,8 +1364,8 @@ client.once(Events.ClientReady, c => {
   console.log('[AI] Active model=' + model + ' endpoint=' + new URL(endpoint).origin + new URL(endpoint).pathname);
   if(initiativeChannel&&channels.has(initiativeChannel)){
     console.log('[INITIATIVE] Enabled for existing allowed channel; up to three per Philippine calendar day, morning/afternoon/evening');
-    setInterval(()=>void dailyInitiative(),30000);
-    void dailyInitiative();
+    setInterval(()=>{void runAbsenceToneTest().then(()=>dailyInitiative());},30000);
+    void runAbsenceToneTest().then(()=>dailyInitiative());
   }else console.warn('[INITIATIVE] Disabled: multiple allowed channels or invalid initiative channel; set DAILY_INITIATIVE_CHANNEL_ID to the intended allowed channel');
 });
 client.on(Events.MessageCreate, async m => {
