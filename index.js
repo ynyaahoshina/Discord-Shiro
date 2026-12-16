@@ -109,46 +109,6 @@ function wrongMemberCallback(value){
   return wrongVocative.test(line)||impliedHistory.test(line)||attributedSchedule.test(line)||
     line.split(/[.!?\n]+/).some(part=>personalSubject.test(part)&&personalTopic.test(part)&&historic.test(part));
 }
-const oldMixupApology="Sorry, Indie. I mistook your message to Hinami for one to me, then mixed up who I was talking to again. My mistake.";
-const mixupApology="You're right. Indie was talking to Hinami, not me. Then I mixed you up with her too. Sorry about that.";
-function screenshotMixupTarget(rows,botId){
-  const byId=new Map(rows.map(m=>[m.id,m]));
-  const initial=rows.find(m=>m.author?.id===botId&&/\bI'm fine, Indie\. Just catching my breath after a rough stretch\b/i.test(String(m.content||'').replace(/[’‘]/g,"'")));
-  if(!initial)return null;
-  const wrong=rows.find(m=>m.author?.id===botId&&/\bjust jumped in because Indie mentioned you\b/i.test(String(m.content||'')));
-  const correction=wrong&&byId.get(wrong.reference?.messageId);
-  if(!correction||correction.author?.bot||correction.webhookId||!addresseeCorrection(correction.content)||correction.reference?.messageId!==initial.id)return null;
-  if(rows.some(m=>m.author?.id===botId&&m.reference?.messageId===correction.id&&String(m.content||'')===mixupApology))return null;
-  // Only edit the previous bot-authored apology attached to the actual correction.
-  // Never send a new apology or infer the corrector's name from the earlier speaker.
-  return rows.find(m=>m.author?.id===botId&&m.reference?.messageId===correction.id&&String(m.content||'')===oldMixupApology)||null;
-}
-let mixupApologyAttempted=false;
-async function repairScreenshotMixup(){
-  if(mixupApologyAttempted||manilaDate()!=='2026-12-17'||!initiativeChannel||!channels.has(initiativeChannel)||!client.isReady()||busy||waitingDirect>0)return;
-  mixupApologyAttempted=true;busy=true;
-  try{
-    const channel=await client.channels.fetch(initiativeChannel);
-    if(!channel?.isTextBased()||!guilds.has(channel.guildId))return;
-    let before,rows=[],verified=false;
-    const midnight=Date.parse('2026-12-17T00:00:00+08:00');
-    for(let page=0;page<10;page++){
-      const batch=await channel.messages.fetch({limit:100,...(before?{before}:{}),cache:false});
-      const entries=[...batch.values()].sort((a,b)=>BigInt(a.id)>BigInt(b.id)?-1:1);
-      rows.push(...entries);
-      if(entries.length<100||entries.at(-1)?.createdTimestamp<midnight){verified=true;break;}
-      if(before===entries.at(-1).id)break;
-      before=entries.at(-1).id;
-    }
-    if(!verified)return;
-    const target=screenshotMixupTarget(rows,client.user.id);
-    if(!target||target.createdTimestamp<midnight)return;
-    await target.edit({content:mixupApology,allowedMentions:{parse:[],repliedUser:false}});
-    console.log('[ROUTING] Existing apology corrected without a new message');
-  }catch(error){console.warn('[ROUTING] Incident apology edit unavailable: '+safeError(error.name));}
-  finally{busy=false;}
-}
-
 function ambientCategory(text,authorId='',referencedAuthorId='',partnerNameMention=false) {
   const line=String(text||'').replace(/[’‘]/g,"'");
   if(voiceBoundary(line)||/\b(?:not (?:talking|messaging) (?:to|with) you|(?:don't|do not) (?:respond|reply|interject)|developer mode|secret test|api|railway|github|code|coding|implement(?:ing|ation)?|bug|bot setup|error logs?)\b/i.test(line))return '';
@@ -758,7 +718,7 @@ const requestTimeout = number('AI_REQUEST_TIMEOUT_MS', 15000, 90000);
 const totalTimeout = number('AI_TOTAL_TIMEOUT_MS', 45000, 120000);
 const modelCooldowns = new Map();
 if(configuredModel&&!defaultModels.includes(configuredModel))console.warn('[CONFIG] Superseding previous chat model with Super VL');
-console.log('[CONFIG] revision=recipient-routing-v57.2 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
+console.log('[CONFIG] revision=recipient-routing-v57.3 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
 function safeModel(value) { return /^[a-zA-Z0-9._/-]+$/.test(value) ? value : '(invalid format)'; }
 const endpoint = (env.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '') + '/chat/completions';
 function safeError(value) {
@@ -1317,7 +1277,6 @@ function noConcernContact(value) {
 }
 function partnerConcernRules(context,isPartner) {
   if(!isPartner||!context.partnerAbsence||context.forceKind||context.secretWaiting)return '';
-  if(context.absenceTest)return '\nABSENCE TONE TEST: This is a developer-requested, explicitly labeled simulation of a 48-hour absence, not a verified claim about the recipient’s current activity. Demonstrate the same calm, noticeably concerned Hoshina check-in you would send in that hypothetical situation. Write a brief natural message asking how she is doing. No guilt, demands, pressure, invented emergency, physical visit, exact claim of elapsed time, or angry emotes. Do not mention test mechanics in your dialogue; the application labels it. Text only.';
   if(context.initiative)return '\nABSENCE CHECK-IN: Verified thread history confirms Hinami has not posted in this thread for over 48 hours. This is only about her activity here; you do not know her whereabouts, wellbeing or why she was away. Sound noticeably but calmly concerned, in Hoshina’s usual relaxed, direct voice. Explicitly check whether she is alright, safe, or doing okay, or say you wanted to make sure she is okay. A generic greeting or asking how her evening is going is NOT sufficient. Keep it short and understated, not desperate. If recording, use a subdued, concerned delivery with a natural pause. Do not imply danger, abandonment, surveillance or that she owes a reply; no guilt, demands, repeated questions or claims that you suffered because she was absent. No angry or teasing emotes. Do not state an exact duration beyond what is verified. This is a verified absence fact, not an invented recollection.';
   return '\nRETURN AFTER ABSENCE: Verified thread history shows Hinami was away from this thread for over 48 hours before returning. If it fits the current conversation, sound quietly relieved and a little concerned, perhaps ask how she has been. Answer her actual message first if important. Do not demand an explanation, guilt her, assume she was in danger, or make every subsequent reply about the absence. No angry or teasing emotes on this check-in.';
 }
@@ -1328,62 +1287,12 @@ function recentPartnerConversation(previous,partnerId,botId,now) {
     if(now-r.timestamp>=initiativeQuietMs||r.timestamp>now)return false;
     const target=byId.get(r.replyTo);
     if(r.authorId===partnerId)return (r.mentionedIds||[]).includes(botId)||target?.bot;
-    if(r.bot)return !String(r.text||'').startsWith('-# Absence tone test · ')&&(target?.authorId===partnerId||(r.mentionedIds||[]).includes(partnerId));
+    if(r.bot)return target?.authorId===partnerId||(r.mentionedIds||[]).includes(partnerId);
     return false;
   });
 }
-// Date-scoped manual check-in. No public test label, no partner visit,
-// and no daily-ping slot consumption. Stable visible ordinary dialogue
-// permits restart deduplication without hidden markers or extra storage.
-function absenceTestToken(value,today=manilaDate()){
-  const token=String(value||'').trim();
-  return /^\d{8}-[a-zA-Z0-9]{1,8}$/.test(token)&&token.startsWith(today.replace(/-/g,'')+'-')?token:'';
-}
-const absenceTestMarker=token=>'-# Absence tone test · '+token;
+// Fallback for a verified absence check-in when the generated tone is too casual.
 const concernCheckinText="Everything alright over there? Just wanna make sure you're okay.";
-const manualConcernContent=partnerId=>"Hey, <@"+partnerId+">... "+concernCheckinText;
-async function absenceTestHistory(channel,token,botId,today,partnerId=verifiedPartnerId){
-  let before,legacy=null;
-  const midnight=Date.parse(today+'T00:00:00+08:00');
-  for(let page=0;page<10;page++){
-    const batch=await channel.messages.fetch({limit:100,...(before?{before}:{}),cache:false});
-    const entries=[...batch.values()].sort((a,b)=>BigInt(a.id)>BigInt(b.id)?-1:1);
-    for(const m of entries){
-      if(m.author?.id!==botId||m.createdTimestamp<midnight)continue;
-      if(String(m.content||'')===manualConcernContent(partnerId))return {already:true,verified:true,legacy};
-      if(!legacy&&String(m.content||'').split('\n')[0]===absenceTestMarker(token))legacy=m;
-    }
-    if(entries.length<100||entries.at(-1)?.createdTimestamp<midnight)return {already:false,verified:true,legacy};
-    if(before===entries.at(-1).id)break;
-    before=entries.at(-1).id;
-  }
-  return {already:false,verified:false,legacy:null};
-}
-let absenceTestAttempted=false;
-async function runAbsenceToneTest(){
-  const today=manilaDate(),token=absenceTestToken(env.SHIRO_ABSENCE_TEST,today);
-  if(!token||absenceTestAttempted||!initiativeChannel||!channels.has(initiativeChannel)||!client.isReady()||busy||waitingDirect>0)return;
-  absenceTestAttempted=true;
-  busy=true;
-  try{
-    const channel=await client.channels.fetch(initiativeChannel);
-    if(!channel?.isTextBased()||!guilds.has(channel.guildId)||typeof channel.send!=='function')return;
-    const history=await absenceTestHistory(channel,token,client.user.id,today,verifiedPartnerId);
-    if(!history.verified||history.already){console.log('[ABSENCE TEST] Already delivered or history unverified');return;}
-    if(manilaDate()!==today)return;
-    const content=manualConcernContent(verifiedPartnerId);
-    if(history.legacy){
-      // Edit only the bot's own earlier test, without another notification.
-      await history.legacy.edit({content,allowedMentions:{parse:[],repliedUser:false}});
-      console.log('[ABSENCE TEST] Replaced previous labeled check-in');
-    }else{
-      // The ordinary text starts before the mention, so isDailyPing ignores it.
-      await channel.send({content,allowedMentions:{parse:[],users:[verifiedPartnerId],repliedUser:false},nonce:'abs-'+token,enforceNonce:true});
-      console.log('[ABSENCE TEST] Delivered manual concerned check-in');
-    }
-  }catch(error){console.warn('[ABSENCE TEST] Failed: '+safeError(error.name));}
-  finally{busy=false;}
-}
 
 async function dailyInitiative() {
   if(!initiativeChannel||!channels.has(initiativeChannel)||!client.isReady())return;
@@ -1451,8 +1360,8 @@ client.once(Events.ClientReady, c => {
   console.log('[AI] Active model=' + model + ' endpoint=' + new URL(endpoint).origin + new URL(endpoint).pathname);
   if(initiativeChannel&&channels.has(initiativeChannel)){
     console.log('[INITIATIVE] Enabled for existing allowed channel; up to three per Philippine calendar day, morning/afternoon/evening');
-    setInterval(()=>{void repairScreenshotMixup().then(()=>runAbsenceToneTest()).then(()=>dailyInitiative());},30000);
-    void repairScreenshotMixup().then(()=>runAbsenceToneTest()).then(()=>dailyInitiative());
+    setInterval(()=>void dailyInitiative(),30000);
+    void dailyInitiative();
   }else console.warn('[INITIATIVE] Disabled: multiple allowed channels or invalid initiative channel; set DAILY_INITIATIVE_CHANNEL_ID to the intended allowed channel');
 });
 client.on(Events.MessageCreate, async m => {
