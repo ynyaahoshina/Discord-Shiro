@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "start": "node --env-file-if-exists=.env index.js",
-    "check": "node --check index.js"
+    "check": "node --check index.js && node --check dialogue.js && node --check conversation-engine.js",
+    "test": "node --test"
   },
   "engines": {
     "node": ">=22"

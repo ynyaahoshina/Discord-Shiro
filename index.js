@@ -1,6 +1,7 @@
 import { Client, GatewayIntentBits, Events } from 'discord.js';
+import {TurnCoordinator,turnKey,quietWindow,stopIntent,recipientViolation,topicState} from './conversation-engine.js';
 import { readFile, readdir } from 'node:fs/promises';
-import { partnerBanter, buildPrompt, conversation, activeExchange, activeReferent, continuityViolation, replyOwner, routeReplyContext, socialOpeningViolation, socialOpeningFallback, recallRequested, personalRecall, seriousDistress, supportSnapshot, supportViolation, supportFallback, clean, recycled, isFresh, HISTORY_CUTOFF, allowEmotes, renderApprovedEmotes, EMOTE_GUIDE, GIF_GUIDE, MEMORY_GUIDE, leakedOutput, wrongPartnerAddress, transcriptOutput, isEcho, stockPunchline, approvedEmoteAlias, PARTNER_EMOTES, playfulPartnerSulking, relationshipBoundaryRequest } from './dialogue.js';
+import { partnerBanter, buildPrompt, conversation, activeExchange, activeReferent, conversationViolation, replyOwner, routeReplyContext, socialOpening, socialOpeningFallback, recallRequested, personalRecall, seriousDistress, supportSnapshot, supportFallback, clean, recycled, isFresh, HISTORY_CUTOFF, allowEmotes, renderApprovedEmotes, EMOTE_GUIDE, GIF_GUIDE, MEMORY_GUIDE, leakedOutput, wrongPartnerAddress, transcriptOutput, isEcho, stockPunchline, approvedEmoteAlias, PARTNER_EMOTES, playfulPartnerSulking, relationshipBoundaryRequest } from './dialogue.js';
 
 const env = process.env;
 // Explicitly verified by the owner; Discord snowflakes remain strings.
@@ -32,6 +33,14 @@ function otherMemberAddress(value){
   return new RegExp("^(?:(?:oh|omg|oh my god|look|hey|hi|hello|yo|welcome(?: back)?)[, !.]+)*(?:it's|it is|there's|there is|that's|that is)\\s+"+names+'\\b','i').test(line)
     ||new RegExp('^'+names+'(?:[,!?:]|\\s+(?:he|she|you|ya|your|i|we|they|please|pls|look|listen|come|tell|why|how|what|where|when|can|could|do|did|stop|wait|hey|hi|hello)\\b|[.!?\\s]*$)','i').test(line)
     ||new RegExp('^(?:hey|hi|hello|yo|welcome(?: back)?|good (?:morning|night|evening))[, !]+(?:there[, !]+)?'+names+'\\b','i').test(line);
+}
+function nameAddress(value){
+  const line=String(value||'').replace(/[’‘]/g,"'").trim();
+  if(!selfNamePattern.test(line))return false;
+  if(socialOpening(line))return true;
+  return new RegExp('^'+selfAliases+'(?:[,!?:.]|$|\\s+(?:i|im|you|ya|can|could|would|will|please|pls|what|why|how|listen|hey|help)\\b)','i').test(line)
+    ||new RegExp('(?:^|\\b(?:hey|hi|hello|yo|oi)\\s*[, ]+)'+selfAliases+'(?:[!?,.\\s]|$)','i').test(line)
+    ||new RegExp(',\\s*'+selfAliases+'[!?.~\\s]*$','i').test(line);
 }
 function ambiguousComparison(value){
   return new RegExp('^(?:like|same as|just like|similar to|compared to|only (?:to|for))\\s+(?:(?:to|for|with)\\s+)?'+selfAliases+'[.!?\\s]*$','i').test(String(value||'').trim());
@@ -121,25 +130,8 @@ function addresseeCorrection(value){
   if(/\b(?:was|were|is|are)\s+(?:actually\s+)?(?:talking|speaking|replying)\s+to\s+(?:me|her|him|them|hina(?:mi)?|ynaa*|ynyaa+)\b/i.test(line)||/\b(?:roleplay(?:ing)?|acting|speaking|talking|replying)\s+as\s+(?:me|her|him|hina(?:mi)?|ynaa*|ynyaa+|u|you)\b/i.test(line))return true;
   return /\b(?:(?:we|i)(?:'re|'m| are| am|re|m)?\s+(?:were\s+)?not\s+(?:talking|speaking|replying|referring|addressing)\s+(?:to\s+)?you|(?:wasn't|weren't|was not|were not|wasnt|werent)\s+(?:talking|speaking|replying)\s+to\s+you|(?:that|this|it)\s+(?:wasn't|was not|isn't|is not|wasnt|isnt)\s+(?:for|addressed to|about)\s+you|wrong (?:person|recipient|addressee)|(?:you(?:'ve| have)?\s+)?(?:mixed|mixing|mistook|mistaken|confused)\s+(?:me|her|him|us)\s+(?:up\s+)?(?:with|for|as)\b)/i.test(line);
 }
-function scopedMemberHistory(rows,authorId){
-  const source=rows||[],byId=new Map(source.filter(r=>r.id).map(r=>[r.id,r]));
-  return source.filter(row=>!row.system&&(!row.bot?row.authorId===authorId:
-    Boolean(replyOwner(row,byId)?.authorId===authorId&&!wrongMemberCallback(row.text)&&!identityConfusion(row.text,replyOwner(row,byId)?.text))));
-}
-function wrongMemberCallback(value){
-  const line=String(value||'').replace(/[’‘]/g,"'");
-  const wrongVocative=/(?:^|[.!?\n]\s*|,\s*)(?:hey[,\s]+)?(?:hina(?:mi)?|ynaa*|ynyaa+|little shrimp|shrimp|sweetheart|my love|darling)(?:\s*[,!?.]|\s+(?:are|you|ya|how|what|why|where|when|listen|look|come|tell|please|don't|stop)\b|$)/i;
-  const personalSubject=/\b(?:you|ya|your|yer)\b/i;
-  const personalTopic=/\b(?:sounded|said|told|mentioned|seemed|looked|felt|worked|working|shifts?|sleep|slept|tired|wiped out|exhausted|seminar|ate|eaten|hurt|sick|worried|hospital|driv(?:e|ing)|rid(?:e|ing))\b/i;
-  const historic=/\b(?:earlier|yesterday|last night|the other day|last time|last week|before|again|recently|lately)\b/i;
-  const impliedHistory=/\b(?:you|ya)(?:'ve| have| must have| must've| must be| were| been| had| sounded| seemed| looked| said| told| mentioned)\b[^.!?\n]{0,100}\b(?:shifts?|seminar|work(?:ed|ing)?|sleep|slept|tired|exhausted|wiped out|sick|hospital|hurt|ate|eaten)\b/i;
-  const attributedSchedule=/\b(?:your|yer|those|all those)\s+(?:long\s+|recent\s+|rough\s+|night\s+|hospital\s+|work\s+)*(?:shifts?|seminar|work schedule|hospital duty)\b/i;
-  // Conservative for nonpartners: do not recycle or invent personal history.
-  // Current-message sympathy without a personal callback remains available.
-  const partnerMislabel=new RegExp("\\b(?:you(?:'re| are)|ya(?:'re| are)|your name is|i know you(?:'re| are)|you must be)\\s+(?:(?:my|the)\\s+)?(?:"+partnerAliases+"|girlfriend|wife|partner|sweetheart|darling)\\b",'i');
-  return wrongVocative.test(line)||partnerMislabel.test(line)||impliedHistory.test(line)||attributedSchedule.test(line)||
-    line.split(/[.!?\n]+/).some(part=>personalSubject.test(part)&&personalTopic.test(part)&&historic.test(part));
-}
+// Recipient history is now normalized once by routeReplyContext for every mode.
+// Do not re-scope or infer identity from generated wording.
 function ambientCategory(text,authorId='',referencedAuthorId='',partnerNameMention=false) {
   const line=String(text||'').replace(/[’‘]/g,"'");
   if(voiceBoundary(line)||/\b(?:not (?:talking|messaging) (?:to|with) you|(?:don't|do not) (?:respond|reply|interject)|developer mode|secret test|api|railway|github|code|coding|implement(?:ing|ation)?|bug|bot setup|error logs?)\b/i.test(line))return '';
@@ -210,7 +202,7 @@ function reactionPlan(message,random=Math.random,now=Date.now()) {
   if(!line&&!message.attachments?.size&&!message.stickers?.size)return null;
   if((secretPhrase&&raw===secretPhrase)||/^(?:enter|end) developer mode$/i.test(line)||voiceBoundary(line)||
     /\b(?:don't|do not|stop)\s+(?:react(?:ing)?|respond(?:ing)?|reply(?:ing)?)\b|\b(?:not joking|i mean it|genuinely upset|actually angry|you hurt me|bereavement|passed away|suicid\w*|self.harm|abuse|trauma|emergency|accident|injur\w*|bleeding)\b/i.test(line))return null;
-  if(sadMessage(line)||partnerSadUntil.get(message.channelId)>now||/\b(?:exhausted|overworked|so tired|no sleep|stressed|worried|sad|upset|rough day|bad day)\b/i.test(line))return null;
+  if(sadMessage(line)||/\b(?:exhausted|overworked|so tired|no sleep|stressed|worried|sad|upset|rough day|bad day)\b/i.test(line))return null;
   const sulking=partner&&playfulPartnerSulking(line);
   if(!sulking&&!playfulMessage(line))return null;
   const steady=steadyConversation(message,now);
@@ -320,13 +312,13 @@ function parseVoiceOutput(raw) {
   const stem=m[1].replace(/\.mp3$/i,'').replace(/[^a-zA-Z0-9_-]+/g,'_').replace(/^_+|_+$/g,'').slice(0,70);
   return {script,spoken,name:(stem&&!/elevenlabs|api|secret|token/i.test(stem)?stem:'For_you')+'.mp3'};
 }
-async function synthesizeVoice(voice,authorId) {
+async function synthesizeVoice(voice,authorId,signal=null) {
   if(authorId!==verifiedPartnerId||!ttsReady()||!voice)throw Error('Voice not configured');
   const validated=parseVoiceOutput('[[VOICE]]\n'+voice.name+'\n'+voice.script);
   if(!validated)throw Error('Invalid voice script');
   const response=await fetch('https://api.elevenlabs.io/v1/text-to-speech/'+encodeURIComponent(env.ELEVENLABS_VOICE_ID.trim())+'?output_format=mp3_44100_128',{
     method:'POST',headers:{'xi-api-key':env.ELEVENLABS_API_KEY.trim(),'Content-Type':'application/json','Accept':'audio/mpeg'},
-    body:JSON.stringify({text:validated.script,model_id:'eleven_v4'}),signal:AbortSignal.timeout(30000)
+    body:JSON.stringify({text:validated.script,model_id:'eleven_v4'}),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(30000)]):AbortSignal.timeout(30000)
   });
   if(!response.ok){console.warn('[VOICE] Synthesis HTTP '+response.status);throw Error('Synthesis failed');}
   if(!/^audio\//i.test(response.headers.get('content-type')||''))throw Error('Invalid audio type');
@@ -366,28 +358,32 @@ const dailyLimit = number('DAILY_REQUEST_LIMIT', 1000, 10000);
 // Count actual NIM HTTP attempts, including failover. Reserve capacity for direct requests.
 const nimRateLimit=number('NIM_REQUESTS_PER_MINUTE',30,40);
 const nimAttempts=[];
+let nimDailyDate='',nimDailyUsed=0;
 let nimAmbientPauseUntil=0;
 let waitingDirect=0;
 const ambientDailyLimit=()=>Math.max(0,dailyLimit-Math.max(1,Math.ceil(dailyLimit*.20)));
 const ambientMinuteLimit=()=>Math.max(0,nimRateLimit-Math.max(1,Math.ceil(nimRateLimit/3)));
 function nimCapacity(lowPriority,now=Date.now(),take=false) {
+  const date=manilaDate(now);if(nimDailyDate!==date){nimDailyDate=date;nimDailyUsed=0;}
+  if(nimDailyUsed>=(lowPriority?ambientDailyLimit():dailyLimit))return false;
   while(nimAttempts.length&&now-nimAttempts[0]>=60000)nimAttempts.shift();
   if(nimAttempts.length>=nimRateLimit)return false;
   if(lowPriority&&(waitingDirect>0||now<nimAmbientPauseUntil||nimAttempts.length>=ambientMinuteLimit()))return false;
-  if(take)nimAttempts.push(now);
+  if(take){nimAttempts.push(now);nimDailyUsed++;}
   return true;
 }
 const directQueue=[];
-async function waitForDirectSlot(waitMs=50000) {
-  if(!busy&&waitingDirect===0)return true;
+async function waitForDirectSlot(waitMs=50000,signal=null) {
+  if(signal?.aborted)return false;
+  if(!busy&&waitingDirect===0){busy=true;return true;}
   if(directQueue.length>=5)return false;
   const ticket={};
   directQueue.push(ticket);
   waitingDirect=directQueue.length;
   try{
     const until=Date.now()+waitMs;
-    while(Date.now()<until){
-      if(!busy&&directQueue[0]===ticket)return true;
+    while(Date.now()<until&&!signal?.aborted){
+      if(!busy&&directQueue[0]===ticket){busy=true;return true;}
       await new Promise(resolve=>setTimeout(resolve,250));
     }
     return false;
@@ -403,6 +399,29 @@ const client = new Client({
   allowedMentions: { parse: [], repliedUser: false }
 });
 const last = new Map();
+const turns=new TurnCoordinator();
+// Briefly hold standalone messages behind a still-resolving Discord reply so
+// a rapid same-author burst cannot outrun its initial addressed message.
+const pendingAnchors=new Map();
+const settleAnchor=(key,anchor,accepted=false)=>{
+  if(!anchor)return;
+  anchor.resolve(accepted);
+  if(pendingAnchors.get(key)===anchor)pendingAnchors.delete(key);
+};
+function pendingAnchor(key,id){
+  let resolve;
+  const promise=new Promise(done=>{resolve=done;});
+  const anchor={id,at:Date.now(),promise,resolve};
+  pendingAnchors.set(key,anchor);
+  if(pendingAnchors.size>1000){const oldest=pendingAnchors.keys().next().value;settleAnchor(oldest,pendingAnchors.get(oldest));}
+  return anchor;
+}
+function awaitAnchor(anchor,ms=2000){
+  if(!anchor||Date.now()-anchor.at>ms)return Promise.resolve(false);
+  let timer;
+  return Promise.race([anchor.promise,new Promise(resolve=>{timer=setTimeout(()=>resolve(false),ms);})]).finally(()=>clearTimeout(timer));
+}
+const directUnavailableText="Sorry, I can't get a proper answer out right now. You don't have to repeat yourself.";
 let busy = false, day = '', used = 0;
 // Per-channel state: no follow-up quota, only a conservative eligibility gate.
 const followupStates=new Map();
@@ -443,9 +462,10 @@ function scheduleFollowup(state,revision,channel,content,delay=followupDelayMs,p
     state.timer=null;
     if(state.revision!==revision)return;
     try{
+      const assertFresh=()=>{if(state.revision!==revision)throw Error('Turn superseded');};
       await sendChatParts(emoteMessageParts(content),
-        chunk=>firstMessage?firstMessage.reply({content:chunk,allowedMentions:{parse:[],repliedUser:false}}):channel.send({content:chunk,allowedMentions:{parse:[]}}),
-        (chunk,first)=>first.reply({content:chunk,allowedMentions:{parse:[],repliedUser:false}}));
+        chunk=>{assertFresh();return firstMessage?firstMessage.reply({content:chunk,allowedMentions:{parse:[],repliedUser:false}}):channel.send({content:chunk,allowedMentions:{parse:[]}});},
+        (chunk,first)=>{assertFresh();return first.reply({content:chunk,allowedMentions:{parse:[],repliedUser:false}});});
       state.ordinary=0;
       console.log('[FOLLOWUP] Sent optional second message elapsedMs='+(Date.now()-started));
     }catch(error){console.warn('[FOLLOWUP] Send failed: '+safeError(error.name));}
@@ -571,7 +591,7 @@ function chooseVoice(context,now=Date.now(),random=Math.random,available=install
     return choices[Math.floor(random()*choices.length)]||'';
   };
   const boundary=/\b(?:leave me alone|give me (?:some )?space|stop (?:it|flirting|teasing|talking|messaging|pinging|joking|sending)|don't (?:talk to|message|ping|flirt with|tease) me|do not (?:talk to|message|ping|flirt with|tease) me|not joking|i mean it|unsafe|suicid\w*|self.harm|break up)\b/i;
-  const recent=rows.filter(r=>!r.bot&&r.authorId===current.authorId&&r.id!==current.id&&now-r.timestamp>=0&&now-r.timestamp<=15*60*1000);
+  const recent=(context.continuityFocus||activeExchange(context)).filter(r=>!r.bot&&r.authorId===current.authorId&&r.id!==current.id&&now-r.timestamp>=0&&now-r.timestamp<=15*60*1000);
   if(boundary.test(text)||recent.some(r=>boundary.test(r.text||'')))return '';
   if(context.initiative)return pick(['badday','badday','win','win','miss'],0.25);
   if(banter.includes('serious concern'))return '';
@@ -606,9 +626,10 @@ function markVoiceSent(key) {
   lastVoiceAt=Date.now();lastVoiceName=key;
   console.log('[VOICE] Sent approved clip '+key);
 }
-async function sendVoice(message,key) {
+async function sendVoice(message,key,canSend=()=>true) {
   try{
-    await message.reply({files:[await readVoice(key)],allowedMentions:{parse:[],repliedUser:false}});
+    const file=await readVoice(key);if(!canSend())return false;
+    await message.reply({files:[file],allowedMentions:{parse:[],repliedUser:false}});
     markVoiceSent(key);
     return true;
   }catch(error){console.warn('[VOICE] Attachment failed: '+safeError(error.name));return false;}
@@ -676,8 +697,8 @@ function imageAttachmentInfo(message) {
 }
 function visionInputs(context) {
   if(!visionEnabled||context.initiative)return {present:false,items:[]};
-  const current=context.current?.imageInfo,ref=(context.referenced||context.quotedBotReference?.row)?.imageInfo,items=[];
-  for(const [source,info] of [['current message',current],['explicit reply target',ref]]){
+  const current=context.current?.imageInfo,ref=(context.referenced||context.quotedBotReference?.row||context.quotedHumanReference?.row)?.imageInfo,items=[];
+  for(const [source,info] of [['current message',current],[context.foreignReply?'quoted message by or addressed to another member':'explicit reply target',ref]]){
     for(const url of info?.images||[]){
       if(items.length>=2)break;
       if(!items.some(item=>item.url===url))items.push({source,url});
@@ -706,14 +727,14 @@ function ownAudioName(message,botId) {
 }
 function confirmedVoiceHistory(context) {
   const entries=new Map();
-  for(const row of [...(context.previous||[]),context.referenced])if(row?.bot&&row.voiceName&&row.id)entries.set(row.id,row);
+  for(const row of [...(context.previous||[]),context.referenced,context.quotedBotReference?.row])if(row?.bot&&row.voiceName&&row.id)entries.set(row.id,row);
   return [...entries.values()];
 }
 function contradictsVoiceHistory(value,context,now=Date.now()) {
   const line=String(value||'').replace(/[’‘]/g,"'");
   const records=confirmedVoiceHistory(context);
   if(!records.length)return false;
-  const directlyReferenced=Boolean(context.referenced?.bot&&context.referenced.voiceName);
+  const directlyReferenced=Boolean((context.referenced||context.quotedBotReference?.row)?.voiceName);
   const audioTopic=/\b(?:voice(?:\s+(?:note|message|recording|clip)s?)?|voicemail|recordings?|audio|mp3)\b/i.test(context.current?.text||'');
   if(!directlyReferenced&&!audioTopic)return false;
   const date=(t,h)=>new Date(t+h*3600000).toISOString().slice(0,10);
@@ -724,7 +745,7 @@ function contradictsVoiceHistory(value,context,now=Date.now()) {
   return denial.test(line)||directlyReferenced&&directDenial.test(line);
 }
 function acknowledgeVoiceHistory(context) {
-  return context.referenced?.bot&&context.referenced.voiceName?'Heh, that recording was mine.':confirmedVoiceHistory(context).length>1?'Heh, I have sent a few recordings lately.':'Yeah, I did send a recording.';
+  return (context.referenced||context.quotedBotReference?.row)?.voiceName?'Heh, that recording was mine.':confirmedVoiceHistory(context).length>1?'Heh, I have sent a few recordings lately.':'Yeah, I did send a recording.';
 }
 
 const record = m => {
@@ -737,7 +758,8 @@ const record = m => {
   const voiceTranscript=voiceName?voiceTranscripts.get(m.id)||null:null;
   const imageInfo=imageAttachmentInfo(m);
   const attachment=voiceName?'':imageInfo.present?' [Image attachment present; pixels supplied only for current or explicitly referenced images]':m.attachments?.size?' [Attachment present; content unavailable]':'';
-  return { id: m.id, replyTo: m.reference?.messageId || null, authorId: messageSpeakerId(m), proxy: Boolean(m.webhookId), imageInfo, timestamp: m.createdTimestamp, system: Boolean(m.system), author: m.webhookId?conversationalName(messageSpeakerId(m),m.author.username):conversationalName(m.author.id,m.member?.displayName || m.author.username), bot: !m.webhookId&&m.author.id === client.user.id, social, mentionedIds, voiceName, voiceTranscript, text: clip((internalVoiceMarker(text)&&m.author.id===client.user.id?'':text)+(attachment?' '+attachment:'')) };
+  const recipientId=!m.webhookId&&m.author.id===client.user.id&&!m.reference?.messageId&&m.channelId===initiativeChannel&&new RegExp('^<@!?'+verifiedPartnerId+'>(?:\\s|$)').test(original)?verifiedPartnerId:null;
+  return { id: m.id,recipientId,recipientName:recipientId?verifiedPartnerName:null, replyTo: m.reference?.messageId || null, authorId: messageSpeakerId(m), proxy: Boolean(m.webhookId), imageInfo, timestamp: m.createdTimestamp, system: Boolean(m.system), author: m.webhookId?conversationalName(messageSpeakerId(m),m.author.username):conversationalName(m.author.id,m.member?.displayName || m.author.username), bot: !m.webhookId&&m.author.id === client.user.id, social, mentionedIds, voiceName, voiceTranscript, text: clip((internalVoiceMarker(text)&&m.author.id===client.user.id?'':text)+(attachment?' '+attachment:''),6000) };
 };
 const configuredModel = env.CHAT_MODEL?.trim();
 const defaultModels = ['nvidia/nemotron-3.5-super-vl-120b-a12b','nvidia/nemotron-3.5-bolt-e4b','nvidia/nemotron-3-ultra-550b-a55b'];
@@ -749,7 +771,7 @@ const requestTimeout = number('AI_REQUEST_TIMEOUT_MS', 15000, 90000);
 const totalTimeout = number('AI_TOTAL_TIMEOUT_MS', 45000, 120000);
 const modelCooldowns = new Map();
 if(configuredModel&&!defaultModels.includes(configuredModel))console.warn('[CONFIG] Superseding previous chat model with Super VL');
-console.log('[CONFIG] revision=recipient-routing-v57.7 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
+console.log('[CONFIG] revision=conversation-engine-v58.0 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
 function safeModel(value) { return /^[a-zA-Z0-9._/-]+$/.test(value) ? value : '(invalid format)'; }
 const endpoint = (env.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '') + '/chat/completions';
 function safeError(value) {
@@ -958,12 +980,6 @@ function partnerInitiativeHistory(rows,partnerId=verifiedPartnerId) {
   return (rows||[]).filter(row=>!row.bot&&!row.system&&row.authorId===partnerId&&isFresh(row)&&row.text)
     .map(row=>({...row,author:verifiedPartnerName}));
 }
-function partnerVoiceHistory(rows,partnerId=verifiedPartnerId) {
-  const source=rows||[],byId=new Map(source.filter(row=>row.id).map(row=>[row.id,row]));
-  return source.filter(row=>!row.system&&(!row.bot?row.authorId===partnerId:
-    replyOwner(row,byId)?.authorId===partnerId))
-    .map(row=>row.bot?row:{...row,author:verifiedPartnerName});
-}
 function initiativeRecollection(value) {
   // Scheduled greetings should never invent observed behavior. Questions and
   // expressions of affection remain available without a historical claim.
@@ -1038,6 +1054,7 @@ function physicalClaimInVoice(value) {
 
 async function generate(context, authorId, channelId, guild, followupEligible=false) {
   if(context.current?.authorId!==authorId)throw Error('Current speaker identity mismatch');
+  if(context.signal?.aborted)return {skip:true};
   context=routeReplyContext(context);
   if(context.foreignReply)console.log('[IDENTITY] Foreign or unverified reply target quarantined; independentOpening='+Boolean(context.referenceOmitted));
   const vision=visionInputs(context);
@@ -1054,28 +1071,26 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
   const referenceOwnerName=referenceOwner&&!referenceOwner.bot?conversationalName(referenceOwner.authorId,'another member'):'unknown';
   const identityRules='\nIDENTITY: You exclusively speak as Soshiro Hoshina (Shiro, Shina). Yna, Ynyaa, Hina, Hinami and Shrimp refer to the separate verified partner. They are NEVER your names. The authenticated recipient of THIS turn is '+(isPartner?'Hinami (Yna), your partner':conversationalName(authorId,context.current?.proxy?'an unverified character proxy':'another member')+' (NOT your partner)')+'. Never answer a third-person recognition of Yna as a recognition of yourself. Never roleplay as Yna. A mention of Hoshina in a comparison is not a declaration of attraction. '+((context.referenced?.bot||context.quotedBotReference)?'The quoted bot message originally targeted '+referenceOwnerName+'; do not assume its recipient was the current person.':'');
   const allowPrivateLore = isPartner && privateLoreChannels.has(channelId);
+  context={...context,isPartner,continuityFocus:activeExchange(context)};
   const initialSupport=supportSnapshot(context);
   const audioDiscussion=Boolean((context.referenced||context.quotedBotReference?.row)?.voiceName)||/\b(?:voice (?:notes?|messages?|recordings?|clips?)|voicemail|recordings?|audio|mp3)\b/i.test(context.current?.text||'');
   const voiceRequested=(!initialSupport.active&&!initialSupport.recall||context.forceKind==='voice'||requestKind(context.current?.text)==='voice')&&!(context.partnerAbsence&&!context.initiative&&returnGreeting(context.current?.text))&&(!vision.present||context.forceKind==='voice')&&(!audioDiscussion||context.forceKind==='voice'||requestKind(context.current?.text)==='voice')&&dynamicVoiceEligible({...context,isPartner});
   if(context.initiative)context={...context,previous:partnerInitiativeHistory(context.previous),referenced:null};
-  else if(voiceRequested&&isPartner)context={...context,previous:partnerVoiceHistory(context.previous)};
-  else if(!isPartner){
-    const previous=scopedMemberHistory(context.previous,authorId);
-    const unsafeRef=context.referenced?.bot&&wrongMemberCallback(context.referenced.text);
-    console.log('[IDENTITY] Nonpartner scoped history rows='+previous.length+' omitted='+(Math.max(0,(context.previous||[]).length-previous.length))+' staleReferenceOmitted='+Boolean(unsafeRef));
-    context={...context,previous,referenced:unsafeRef?null:context.referenced};
-  }
+  console.log('[CONTEXT] personal='+context.previous.length+' group='+(context.groupDiscussion||[]).length+' topic='+topicState(context).reason);
   const voiceKey=!initialSupport.active&&!initialSupport.recall&&!context.partnerAbsence&&!audioDiscussion&&!vision.present&&!context.ambient&&!voiceRequested&&!context.forceKind&&!context.secretWaiting&&(!context.initiative||!ttsReady())?chooseVoice({...context,isPartner}):'';
   if(voiceKey)return {voiceKey,primary:'',followup:''};
   const mediaOverride=isPartner&&['gif','emote'].includes(context.forceKind);
-  const quietMood=isPartner&&(initialSupport.active||initialSupport.recall||(partnerSadUntil.get(channelId)||0)>Date.now()||sadMessage(context.current?.text)||voiceBoundary(context.current?.text)||partnerBanter({...context,isPartner},context.previous||[]).includes('serious concern'));
+  const quietMood=isPartner&&(initialSupport.active||initialSupport.recall||sadMessage(context.current?.text)||voiceBoundary(context.current?.text)||partnerBanter({...context,isPartner},context.previous||[]).includes('serious concern'));
   const playfulSulking=isPartner&&!context.partnerAbsence&&!quietMood&&!context.initiative&&!context.ambient&&playfulPartnerSulking(context.current?.text);
   context = {...context,isPartner,mediaOverride,mediaDisabled:Boolean(context.secretWaiting||(quietMood||initialSupport.active||initialSupport.recall||context.partnerAbsence)&&!mediaOverride),mediaSelected:mediaOverride||Math.random()<(playfulSulking?.90:isPartner?.75:.40),current:isPartner?{...context.current,author:verifiedPartnerName}:context.current};
   context.emotes=allowEmotes(context)?await resolveGuildEmotes(guild):{};
   if(context.forceKind==='voice'&&!ttsReady())return {primary:'Voice generation is not configured yet.',followup:'',testFailed:true};
-  context = {...context, previous:(context.previous||[]).filter(row=>!row.bot||row.voiceName||!sceneLeak(row.text)&&!identityConfusion(row.text,replyOwner(row,originalRows)?.text)), referenced:context.referenced?.bot&&!context.referenced.voiceName&&sceneLeak(context.referenced.text)?null:context.referenced};
+  const badHistory=row=>row?.bot&&!row.voiceName&&(sceneLeak(row.text)||identityConfusion(row.text,replyOwner(row,originalRows)?.text)||recipientViolation(row.text,{current:replyOwner(row,originalRows)||context.current,isPartner,initiative:true},familiarMemberNames));
+  context = {...context, previous:(context.previous||[]).filter(row=>!badHistory(row)), referenced:badHistory(context.referenced)?null:context.referenced};
+  if(context.current?.replyTo&&!context.referenced&&context.previous.every(r=>r.id!==context.current.replyTo))context={...context,current:{...context.current,replyTo:null}};
   if(context.quotedBotReference?.row&&!context.quotedBotReference.row.voiceName&&sceneLeak(context.quotedBotReference.row.text))context={...context,quotedBotReference:null};
-  context={...context,continuityFocus:activeExchange(context),support:supportSnapshot(context)};
+  context={...context,continuityFocus:activeExchange(context)};
+  context={...context,support:supportSnapshot(context)};
   if(context.socialOpening)followupEligible=false; // a short social opening needs one coherent response
   if(context.support.active||context.support.recall){
     followupEligible=false;
@@ -1084,8 +1099,8 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
   const linkedReferent=activeReferent(context,context.continuityFocus);
   if(context.continuityFocus.length)console.log('[CONTINUITY] Linked exchange rows='+context.continuityFocus.length+' explicitReply='+Boolean(context.referenced?.bot)+' selfReferent='+Boolean(linkedReferent));
   let continuityRejected=false;
-  const grounded=(value,ctx=context,followup=false)=>{
-    const reason=supportViolation(value,ctx)||socialOpeningViolation(value,ctx)||continuityViolation(value,ctx);
+  const grounded=(value,ctx=context,followup=false,primary='')=>{
+    const reason=conversationViolation(value,ctx,{primary,knownNames:familiarMemberNames});
     if(!reason)return true;
     if(!followup)continuityRejected=true;
     console.log('[CONTINUITY] Rejected '+(followup?'follow-up':'reply')+' reason='+reason);
@@ -1115,6 +1130,7 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
   if(vision.present&&!vision.items.length)return context.ambient?{skip:true}:{primary:imageUnavailableReply,followup:''};
   const deadline=Date.now()+totalTimeout;
   const request = async (selected, slotsLeft) => {
+    if(context.signal?.aborted)return {skip:true};
     const started = Date.now();
     const remaining=Math.min(requestTimeout,Math.floor((deadline-started)/slotsLeft));
     if(remaining<=0)throw new Error('AI generation deadline exceeded');
@@ -1144,7 +1160,7 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
       method:'POST',
       headers:{Authorization:'Bearer '+env.NVIDIA_API_KEY,'Content-Type':'application/json','Accept':'text/event-stream'},
       body:JSON.stringify({model:selected,messages,max_tokens:outputBudget,temperature:0.7,stream:true,...options}),
-      signal:AbortSignal.timeout(remaining)
+      signal:context.signal?AbortSignal.any([context.signal,AbortSignal.timeout(remaining)]):AbortSignal.timeout(remaining)
     });
     if(!response.ok){
       const body=await response.text();
@@ -1155,18 +1171,20 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
     }
     console.log('[AI] Response headers model='+selected+' elapsedMs='+(Date.now()-started));
     const data=await readCompletion(response,started,selected);
+    if(context.signal?.aborted)return {skip:true};
     const choice=data.choices?.[0];
     const content=choice?.message?.content;
     const rawContent=typeof content==='string'?content:Array.isArray(content)?content.filter(x=>x?.type==='text'&&typeof x.text==='string').map(x=>x.text).join(''):'';
     if(context.ambient&&rawContent.trim()==='[[SKIP]]'&&!context.partnerAbsence)return {skip:true};
     if(voiceRequested&&choice?.finish_reason!=='length'){
+      const voiceValid=voice=>Boolean(voice&&!physicalClaimInVoice(voice.spoken)&&(!context.initiative||!initiativeRecollection(voice.spoken))&&!wrongPartnerAddress(voice.spoken)&&!identityConfusion(voice.spoken,context.current?.text)&&!transcriptOutput(voice.spoken,context)&&!rawSocialOutput(voice.spoken)&&!recycled(voice.spoken,context)&&!contradictsVoiceHistory(voice.spoken,context)&&grounded(voice.spoken)&&!leakedOutput(voice.spoken,messages[0]?.content||'')&&!sceneLeak(voice.spoken));
       const voice=parseVoiceOutput(rawContent);
-      if(voice&&!physicalClaimInVoice(voice.spoken)&&(!context.initiative||!initiativeRecollection(voice.spoken))&&!wrongPartnerAddress(voice.spoken)&&!identityConfusion(voice.spoken,context.current?.text)&&grounded(voice.spoken)&&!leakedOutput(voice.spoken,messages[0]?.content||'')&&!sceneLeak(voice.spoken))return {voice,primary:voice.spoken,followup:''};
+      if(voiceValid(voice))return {voice,primary:voice.spoken,followup:''};
       // Some models return only the dialogue rather than the envelope. Accept only short, safe plain speech on a selected voice turn.
       if(!internalVoiceMarker(rawContent)&&!leakedOutput(rawContent,messages[0]?.content||'')&&!sceneLeak(rawContent)&&!transcriptOutput(rawContent,context)&&!wrongPartnerAddress(rawContent)&&!identityConfusion(rawContent,context.current?.text)&&grounded(rawContent)&&!rawSocialOutput(rawContent)&&!/\[\[|https?:|<a?:|:[A-Za-z0-9_]+:/.test(rawContent)){
         const plain=rawContent.trim();
         const fallback=parseVoiceOutput('[[VOICE]]\n'+plain.split(/\s+/).slice(0,5).join('_')+'\n'+plain);
-        if(fallback&&!physicalClaimInVoice(fallback.spoken)&&(!context.initiative||!initiativeRecollection(fallback.spoken)))return {voice:fallback,primary:fallback.spoken,followup:''};
+        if(voiceValid(fallback))return {voice:fallback,primary:fallback.spoken,followup:''};
       }
       if(context.forceKind==='voice'||context.initiative)return null;
     }
@@ -1177,14 +1195,13 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
       console.log('[AI] Authorized social action='+action.content.split(' ')[0]);
       return {primary:action.content,actionTarget:action.target,followup:actionNote(action.content.split(' ')[0].slice(1))};
     }
-    const valid=(raw,ctx,truncated=false,followup=false)=>{
+    const valid=(raw,ctx,truncated=false,followup=false,primary='')=>{
       if(!raw||internalVoiceMarker(raw)||rawSocialOutput(raw)||leakedOutput(raw,messages[0]?.content||'')||sceneLeak(raw)||transcriptOutput(raw,ctx))return '';
       const cleaned=remoteChatTrim(clean(raw,truncated));
       const rendered=renderApprovedEmotes(ctx.forceKind?cleaned:conversationalTrim(cleaned),ctx);
       if(!rendered||recycled(rendered,ctx)||(isPartner&&wrongPartnerAddress(rendered)))return '';
       if(identityConfusion(rendered,ctx.current?.text)){console.log('[IDENTITY] Rejected role/name confusion');return '';}
-      if(!isPartner&&wrongMemberCallback(rendered)){console.log('[IDENTITY] Rejected unsafe member callback or vocative');return '';}
-      if(!grounded(rendered,ctx,followup))return '';
+      if(!grounded(rendered,ctx,followup,primary))return '';
       return rendered;
     };
     let primary=valid(separated.primary,context,separated.primaryTruncated);
@@ -1205,7 +1222,7 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
     let followup='';
     if(separated.followup&&!emojiOnly(primary)){
       const followCtx={...context,mediaDisabled:context.mediaDisabled||usedMedia};
-      const candidate=valid(separated.followup,followCtx,false,true);
+      const candidate=valid(separated.followup,followCtx,false,true,primary);
       if(candidate&&!contradictsVoiceHistory(candidate,context)&&!stockPunchline(candidate)&&candidate.length<=1200&&!isEcho(candidate,primary)&&!recycled(candidate,{...context,previous:[...(context.previous||[]),{text:primary}]}))followup=candidate;
     }
     console.log('[AI] Response model='+selected+' elapsedMs='+(Date.now()-started)+' finish_reason='+safeError(choice?.finish_reason)+' reasoning_present='+Boolean(choice?.message?.reasoning_content)+' completionTokens='+(data.usage?.completion_tokens??'unknown')+' visibleChars='+primary.length+' followup='+Boolean(followup));
@@ -1214,6 +1231,7 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
   const candidates=modelChain.filter(m=>(!vision.items.length||m===visionModel)&&(modelCooldowns.get(m)||0)<=Date.now());
   if(!candidates.length){if(!context.ambient&&!vision.present&&supportFallback(context))return {primary:supportFallback(context),followup:''};if(context.partnerAbsence&&!context.initiative&&returnGreeting(context.current?.text))return {primary:returnCheckinText,followup:''};if(!vision.present&&socialOpeningFallback(context))return {primary:socialOpeningFallback(context),followup:''};console.warn('[AI] All eligible conversational endpoints cooling down');if(vision.present)return context.ambient?{skip:true}:{primary:imageUnavailableReply,followup:''};throw new Error('Empty AI response');}
   for(let i=0;i<candidates.length;i++){
+    if(context.signal?.aborted)return {skip:true};
     if(deadline-Date.now()<=0)break;
     const selected=candidates[i];
     try{
@@ -1221,6 +1239,7 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
       if(answer){console.log('[AI] Accepted reply model='+selected);return answer;}
       console.warn('[AI] Unusable reply model='+selected+'; trying next model');
     }catch(error){
+      if(context.signal?.aborted)return {skip:true};
       // Authentication failure affects the shared key, so do not waste further calls.
       if(error.localRateLimit){console.log('[AI] Local rate budget reached');break;}
       if(error.status===429)nimAmbientPauseUntil=Date.now()+60000;
@@ -1232,6 +1251,7 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
     }
     if(i+1<candidates.length)console.log('[AI] Failover '+selected+' -> '+candidates[i+1]);
   }
+  if(context.signal?.aborted)return {skip:true};
   if(vision.present)return context.ambient?{skip:true}:{primary:imageUnavailableReply,followup:''};
   if(mediaOverride&&!voiceBoundary(context.current?.text)){
     const candidates=context.forceKind==='gif'?['gif_SleepyShina','gif_CryingShina','gif_BarkingShina']:['HoshinaLaugh','HinamiShock','HinamiHeart'];
@@ -1309,8 +1329,8 @@ let pendingPartnerReturn=null;
 const returnWindowMs=15*60000;
 const returnCheckinText="There you are. Everything alright? Been a while.";
 function returnGreeting(value){
-  const line=String(value||'').replace(/<a?:\w+:\d+>|<@!?\d+>/g,'').replace(/[\p{Extended_Pictographic}\uFE0F]/gu,'').trim();
-  return !line||/^(?:(?:hi+|hey+|hello+|yo+|i(?:'m| am) back|good (?:morning|evening|night))\s*[,!~.]*\s*)?(?:(?:shiro+|shina+|soshiro|hoshina|baby)\s*[!~.?,]*)?$/i.test(line);
+  const line=String(value||'').replace(/[’‘]/g,"'").replace(/<a?:\w+:\d+>|<@!?\d+>/g,'').replace(/[\p{Extended_Pictographic}\uFE0F]/gu,'').trim();
+  return !line||Boolean(socialOpening(line))||/^(?:(?:hi+|hey+|hello+|yo+|i(?:'m| am) back|good (?:morning|evening|night))\s*[,!~.]*\s*)?(?:(?:shiro+|shina+|soshiro|hoshina|baby)\s*[!~.?,]*)?$/i.test(line);
 }
 function returnConcernWords(value){
   const plain=String(value||'').replace(/<a?:\w+:\d+>|:\w+:|https?:\/\/\S+/g,'');
@@ -1409,6 +1429,7 @@ async function dailyInitiative() {
     initiativeAttemptSlots.add(slot.index);
     if(concernDay!==today){concernDay=today;concernSent=history.count>0;}
     const latest=recentVerifiedRow(history.previous,initiativePartner);
+    if(latest&&noConcernContact(latest.text))return;
     const knownRecent=Math.max(lastPartnerVisit?.at||0,latest?.timestamp||0)>=Date.now()-absenceThresholdMs;
     let partnerAbsence=false;
     if(!concernSent&&!knownRecent){
@@ -1464,124 +1485,165 @@ client.on(Events.MessageCreate, async m => {
   notePartnerVisit(m);
   if(m.system||m.author.id===client.user.id)return;
   if(!await historyMessageAllowed(m))return;
-  const proxy=Boolean(m.webhookId),speakerId=messageSpeakerId(m);
+  const proxy=Boolean(m.webhookId),speakerId=messageSpeakerId(m),key=turnKey(m.channelId,speakerId);
+  const partnerTurn=!proxy&&speakerId===verifiedPartnerId,raw=String(m.content||'');
+  const directMention=Boolean(m.mentions?.users?.has(client.user.id)&&new RegExp('<@!?'+client.user.id+'>').test(raw));
+  const direct=directMention||nameAddress(raw);
+  const priorAnchor=pendingAnchors.get(key);
+  const anchor=direct||m.reference?.messageId?pendingAnchor(key,m.id):null;
+  const stopText=raw.replace(/<@!?\d+>/g,'').replace(new RegExp('^'+selfAliases+'[,!:\\s]+','i'),'').trim();
+  // Honor a direct stop immediately even if the old turn is blocked in fetch or TTS.
+  const referenceLikelyBot=m.mentions?.repliedUser?.id===client.user.id||m.channel.messages?.cache?.get(m.reference?.messageId)?.author?.id===client.user.id;
+  const earlyStop=stopIntent(stopText)&&(direct||referenceLikelyBot||!m.reference&&Boolean(turns.active(key))&&!addressedElsewhere(m,null,client.user.id,false));
+  if(earlyStop)turns.stop(key,m.id);
   noteChannelActivity(state);
-  // Preserve native reactions for authenticated human members only.
-  if(!proxy)maybeReact(m);
+  if(!proxy&&!earlyStop)maybeReact(m);
   const revision=state.revision;
-  let referenced;
+  let referenced,ticket,acquired=false;
+  const canSend=()=>turns.current(ticket)&&(!ticket.ambient||state.revision===revision);
+  const replyIfFresh=async content=>canSend()?m.reply({content,allowedMentions:{parse:[],repliedUser:false}}).catch(()=>{}):null;
   try {
-    if (m.reference?.messageId && (!m.reference.channelId || m.reference.channelId === m.channelId)) {
-      referenced = await m.fetchReference().catch(error => {
-        console.warn('[TRIGGER] Reply reference lookup failed: ' + safeError(error.name));
-        return null;
+    if(m.reference?.messageId&&(!m.reference.channelId||m.reference.channelId===m.channelId)){
+      referenced=await m.fetchReference().catch(error=>{
+        console.warn('[TRIGGER] Reply reference lookup failed: '+safeError(error.name));return null;
       });
     }
     if(referenced&&!await historyMessageAllowed(referenced))referenced=null;
-    const direct = new RegExp('<@!?' + client.user.id + '>').test(m.content);
-    const isReply = Boolean(referenced&&!referenced.webhookId&&referenced.author.id===client.user.id);
-    const partnerTurn=!proxy&&speakerId===verifiedPartnerId;
+    const isReply=Boolean(referenced&&!referenced.webhookId&&referenced.author.id===client.user.id);
+    const addressed=direct||isReply;
+    const elsewhere=addressedElsewhere(m,referenced,client.user.id,direct);
     const testing=testState(m.channelId);
     if(testing.secret&&Date.now()-testing.secret.at>15*60000)testing.secret=null;
-    const raw=String(m.content||'');
     const modeCommand=partnerTurn&&/^(?:enter|end) developer mode$/i.test(raw.trim());
     const exactSecret=partnerTurn&&Boolean(secretPhrase)&&raw===secretPhrase;
-    const addressed=direct||isReply;
-    if(shortStop(raw.replace(/<@!?\d+>/g,''))&&addressed){if(partnerTurn){pendingPartnerReturn=null;testingControl(testing,raw.replace(/<@!?\d+>/g,''),speakerId);}await m.reply({content:"Alright, I'll stop.",allowedMentions:{parse:[],repliedUser:false}});return;}
-    if(addresseeCorrection(raw)&&(addressed||/\b(?:soshiro|hoshina|shiro|shina)\b/i.test(raw))){
+    const testRequest=partnerTurn&&testing.developer&&Boolean(requestKind(raw));
+    const secretContinuation=partnerTurn&&testing.secret&&Boolean(requestKind(raw)||/^(?:pretty please|please|gimme|one more|okay then gimme|nevermind|never mind|cancel|stop)[.!?]*$/i.test(raw.trim()));
+    if(!addressed&&!elsewhere&&!turns.active(key)&&!anchor&&priorAnchor)await awaitAnchor(priorAnchor);
+    const pending=turns.active(key);
+    const continuationTurn=Boolean(pending&&!pending.ambient&&!elsewhere&&!addressed&&!modeCommand&&!exactSecret&&!testRequest&&!secretContinuation&&!testing.secret&&m.id!==pending.id);
+    if(stopIntent(stopText)&&(earlyStop||addressed||continuationTurn)){
+      if(!turns.stop(key,m.id))return;
+      if(partnerTurn){pendingPartnerReturn=null;testingControl(testing,stopText,speakerId);}
+      settleAnchor(key,anchor,true);
+      await m.reply({content:"Alright, I'll stop.",allowedMentions:{parse:[],repliedUser:false}});
+      return;
+    }
+    if(addresseeCorrection(raw)&&(addressed||continuationTurn||selfNamePattern.test(raw))){
+      turns.stop(key,m.id);
+      settleAnchor(key,anchor,true);
       if(!/\b(?:don't|do not|stop)\s+(?:reply|respond|message|talk)\b/i.test(raw))await m.reply({content:"Sorry, I misread who you were talking to. My mistake.",allowedMentions:{parse:[],repliedUser:false}});
       return;
     }
-    const elsewhere=addressedElsewhere(m,referenced,client.user.id,direct);
     if(elsewhere&&!addressed)console.log('[ROUTING] Suppressed ambient reply: addressed elsewhere or ambiguous recipient');
-    const testRequest=partnerTurn&&testing.developer&&Boolean(requestKind(raw));
-    const secretContinuation=partnerTurn&&testing.secret&&Boolean(requestKind(raw)||/^(?:pretty please|please|gimme|one more|okay then gimme|nevermind|never mind|cancel|stop)[.!?]*$/i.test(raw.trim()));
     const greeting=returnGreeting(raw)&&!m.attachments?.size;
-    const returnCandidate=partnerTurn&&!elsewhere&&!modeCommand&&!exactSecret&&!testRequest&&!secretContinuation&&!testing.developer&&!testing.secret&&!voiceBoundary(raw)&&(addressed||greeting)?await pendingReturn(m):null;
+    // Direct turns verify absence after claiming the turn; unaddressed greetings
+    // may be promoted when the verified partner returns after a long absence.
+    const returnCandidate=partnerTurn&&!addressed&&!continuationTurn&&!elsewhere&&!modeCommand&&!exactSecret&&!testRequest&&!secretContinuation&&!testing.developer&&!testing.secret&&!voiceBoundary(raw)&&greeting?await pendingReturn(m):null;
     const returnGreetingTurn=Boolean(returnCandidate&&greeting);
     const priorityPartnerRequest=partnerTurn&&m.channelId===initiativeChannel&&!elsewhere&&!modeCommand&&!exactSecret&&!testRequest&&!secretContinuation&&!testing.developer&&!testing.secret&&(personalRecall(raw)||selfNamePattern.test(raw)&&(recallRequested(raw)||seriousDistress(raw)||/\b(?:typing|send(?:ing)?)\b/i.test(raw))||/\b(?:comfort|console|reassure) me\b/i.test(raw));
-    if(priorityPartnerRequest)console.log('[SUPPORT] Partner request promoted to direct priority');
-    const ambient=!priorityPartnerRequest&&!returnGreetingTurn&&!elsewhere&&!addressed&&!modeCommand&&!exactSecret&&!testRequest&&!secretContinuation&&!testing.developer&&!testing.secret&&ambientEligible(raw|| (visionEnabled&&partnerTurn&&imageAttachmentInfo(m).images.length?'[shared a picture]':''),m.channelId,Date.now(),Math.random,speakerId,referenced?messageSpeakerId(referenced):'',Boolean(m.mentions?.users?.has(verifiedPartnerId)));
-    if(!priorityPartnerRequest&&!returnGreetingTurn&&!addressed&&!modeCommand&&!exactSecret&&!testRequest&&!secretContinuation&&!ambient)return;
+    const ambient=!priorityPartnerRequest&&!continuationTurn&&!returnGreetingTurn&&!elsewhere&&!addressed&&!modeCommand&&!exactSecret&&!testRequest&&!secretContinuation&&!testing.developer&&!testing.secret&&ambientEligible(raw||(visionEnabled&&partnerTurn&&imageAttachmentInfo(m).images.length?'[shared a picture]':''),m.channelId,Date.now(),Math.random,speakerId,referenced?messageSpeakerId(referenced):'',Boolean(m.mentions?.users?.has(verifiedPartnerId)));
+    if(!priorityPartnerRequest&&!continuationTurn&&!returnGreetingTurn&&!addressed&&!modeCommand&&!exactSecret&&!testRequest&&!secretContinuation&&!ambient)return;
     if(modeCommand){
+      turns.stop(key,m.id);settleAnchor(key,anchor,true);
       const command=testingControl(testing,raw,m.author.id);
       await m.reply({content:command.command,allowedMentions:{parse:[],repliedUser:false}});
       return;
     }
-    console.log('[TRIGGER] direct=' + direct + ' reply=' + isReply+' ambient='+ambient);
-    const now = Date.now();
     if(ambient&&(busy||waitingDirect>0||!nimCapacity(true))){console.log('[AMBIENT] Skipped: direct priority or rate budget');return;}
-    if(!ambient&&(busy||waitingDirect>0)){if(!await waitForDirectSlot()||busy){console.log('[TRIGGER] Direct queue full, expired or another direct request claimed slot');if(priorityPartnerRequest)await m.reply({content:"Sorry, I'm having trouble getting a proper response through. Your earlier messages are still here; you don't need to re-explain.",allowedMentions:{parse:[],repliedUser:false}}).catch(()=>{});return;}}
+    ticket=turns.begin(key,m.id,m.createdTimestamp,{coalesce:Boolean(pending&&!pending.ambient&&!elsewhere&&!modeCommand&&!exactSecret&&!testRequest&&!secretContinuation&&(continuationTurn||!m.reference?.messageId))});
+    if(!ticket)return;
+    ticket.ambient=ambient;
+    settleAnchor(key,anchor,!ambient);
+    console.log('[TRIGGER] direct='+direct+' reply='+isReply+' burst='+continuationTurn+' ambient='+ambient);
+    // During the quiet window the latest same-speaker message becomes the new
+    // trigger; it backreads the earlier pieces and aborts obsolete work.
+    if(!ambient&&!await quietWindow(ticket))return;
+    if(!canSend())return;
+    if(ambient){
+      if(busy||waitingDirect>0||!nimCapacity(true))return;
+      busy=true;acquired=true;
+    }else{
+      acquired=await waitForDirectSlot(50000,ticket.signal);
+      if(!acquired){
+        if(canSend())await replyIfFresh(directUnavailableText);
+        return;
+      }
+    }
+    if(!canSend())return;
     if(returnGreetingTurn&&!addressed&&pendingPartnerReturn!==returnCandidate)return;
-    if (!priorityPartnerRequest && !returnGreetingTurn && !isReply && now - (last.get(speakerId) || 0) < cooldown) { console.log('[TRIGGER] Skipped: cooldown'); return; }
-    const today = manilaDate();
-    if (day !== today) { day = today; used = 0; }
-    if(used>=(ambient?ambientDailyLimit():dailyLimit)){console.log('[TRIGGER] Skipped: daily request cap or direct reserve');return;}
-    busy = true;
+    const now=Date.now(),today=manilaDate();
+    if(day!==today){day=today;used=0;}
+    if(used>=(ambient?ambientDailyLimit():dailyLimit)){
+      console.log('[TRIGGER] Skipped: daily request cap or direct reserve');
+      if(!ambient)await replyIfFresh(directUnavailableText);
+      return;
+    }
+    if(ambient&&now-(last.get(speakerId)||0)<cooldown)return;
     used++;
-    last.set(speakerId, now);
-    for (const [id, time] of last) if (now - time > cooldown) last.delete(id);
-    try {
-      await m.channel.sendTyping().catch(() => {});
-      const typing = setInterval(() => m.channel.sendTyping().catch(() => {}), 8000);
-      try {
-        const history = await readThreadHistory(m);
-        const current=record(m);
-        const control=partnerTurn&&!ambient?testingControl(testing,raw,m.author.id,Date.now(),addressed):{kind:''};
-        if(exactSecret)current.text='Come on, baby, please?';
-        const secretWaiting=partnerTurn&&Boolean(testing.secret)&&!control.kind;
-        // Consume the forced attempt before doing any network work so failures cannot trap the conversation.
-        if(partnerTurn&&control.kind)advanceSecret(testing,false,true);
-        const activeReturn=partnerTurn&&!control.kind&&!secretWaiting&&!voiceBoundary(raw)?(returnCandidate&&pendingPartnerReturn===returnCandidate?returnCandidate:await pendingReturn(m)):null;
-        const partnerAbsence=Boolean(activeReturn);
-        if(partnerAbsence)console.log('[ABSENCE] Verified returning partner turn');
-        const eligible=!partnerAbsence&&!ambient&&followupEligibleFor(state,revision,speakerId,current.text)&&!control.kind&&!secretWaiting;
-        const answer = await generate({ ...history, partnerAbsence, referenced: referenced ? record(referenced) : null, current,forceKind:control.kind,requested:control.requested,secretWaiting,ambient }, speakerId, m.channelId, m.guild, eligible);
-        if(answer.skip||ambient&&state.revision!==revision){if(ambient)console.log('[AMBIENT] Skipped: '+(answer.skip?'model declined':'new channel activity'));return;}
-        if(answer.voice){
-          try{
-            const file=await synthesizeVoice(answer.voice,m.author.id);
-            const sent=await m.reply({files:[file],allowedMentions:{parse:[],repliedUser:false}});
-            rememberVoice(sent,answer.voice);
-            completeReturn(activeReturn);
-            noteConversation(m);
-            if(partnerTurn){testing.pending=null;advanceSecret(testing,true,Boolean(control.kind));}
-          }catch(error){
-            console.warn('[VOICE] Delivery failed: '+safeError(error.name));
-            await m.reply({content:(control.kind?'Recording failed to send. ':'')+answer.primary,allowedMentions:{parse:[],repliedUser:false}});
-            completeReturn(activeReturn);
-          }
-          return;
+    last.set(speakerId,now);
+    for(const [id,time] of last)if(now-time>cooldown)last.delete(id);
+    await m.channel.sendTyping().catch(()=>{});
+    const typing=setInterval(()=>{if(canSend())void m.channel.sendTyping().catch(()=>{});},8000);
+    try{
+      const history=await readThreadHistory(m);
+      if(!canSend())return;
+      const current=record(m);
+      const control=partnerTurn&&!ambient?testingControl(testing,raw,m.author.id,Date.now(),addressed||continuationTurn):{kind:''};
+      if(exactSecret)current.text='Come on, baby, please?';
+      const secretWaiting=partnerTurn&&Boolean(testing.secret)&&!control.kind;
+      if(partnerTurn&&control.kind)advanceSecret(testing,false,true);
+      const activeReturn=partnerTurn&&!control.kind&&!secretWaiting&&!voiceBoundary(raw)?(returnCandidate&&pendingPartnerReturn===returnCandidate?returnCandidate:await pendingReturn(m)):null;
+      if(!canSend())return;
+      const partnerAbsence=Boolean(activeReturn);
+      if(partnerAbsence)console.log('[ABSENCE] Verified returning partner turn');
+      const eligible=!partnerAbsence&&!ambient&&followupEligibleFor(state,revision,speakerId,current.text)&&!control.kind&&!secretWaiting;
+      const answer=await generate({...history,partnerAbsence,referenced:referenced?record(referenced):null,current,forceKind:control.kind,requested:control.requested,secretWaiting,ambient,signal:ticket.signal,burstIds:ticket.burstIds},speakerId,m.channelId,m.guild,eligible);
+      if(answer.skip||!canSend()){console.log('[TURN] Dropped obsolete or declined response');return;}
+      if(answer.voice){
+        try{
+          const file=await synthesizeVoice(answer.voice,m.author.id,ticket.signal);
+          if(!canSend())return;
+          const sent=await m.reply({files:[file],allowedMentions:{parse:[],repliedUser:false}});
+          rememberVoice(sent,answer.voice);completeReturn(activeReturn);noteConversation(m);
+          if(partnerTurn){testing.pending=null;advanceSecret(testing,true,Boolean(control.kind));}
+        }catch(error){
+          if(!canSend())return;
+          console.warn('[VOICE] Delivery failed: '+safeError(error.name));
+          await replyIfFresh((control.kind?'Recording failed to send. ':'')+answer.primary);
+          completeReturn(activeReturn);
         }
-        if(answer.voiceKey){
-          if(await sendVoice(m,answer.voiceKey)){noteConversation(m);if(partnerTurn)testing.pending=null;state.ordinary=Math.min(5,state.ordinary+1);return;}
-          await m.reply({content:({drive:'Take care on your way, alright?',win:'Good luck today. Take care of yourself.',worried:'Try to get a break when you can, alright?',tired:'Get some rest when you can.',trouble:'You really are persistent, huh?',softlove:'Love ya too.'})[answer.voiceKey]||'Heh. Still fond of ya.',allowedMentions:{parse:[],repliedUser:false}});
-          return;
-        }
-        const parts=answer.actionTarget?[answer.primary]:emoteMessageParts(answer.primary);
-        const firstMessage=await sendChatParts(parts,
-          chunk=>m.reply({content:chunk,allowedMentions:{parse:[],repliedUser:false,...(answer.actionTarget?{users:[answer.actionTarget]}:{})}}),
-          (chunk,first)=>parts.length>1?m.reply({content:chunk,allowedMentions:{parse:[],repliedUser:false}}):m.channel.send({content:chunk,allowedMentions:{parse:[]}}));
-        if(firstMessage){noteConversation(m);completeReturn(activeReturn);}
-        if(ambient&&firstMessage){ambientLast.set(ambientKey(m.channelId,speakerId),Date.now());console.log('[AMBIENT] Sent; cooldown started');}
-        state.ordinary=Math.min(5,state.ordinary+1);
-        if(partnerTurn&&!answer.testFailed)advanceSecret(testing,true,Boolean(control.kind));
-        if(answer.actionTarget&&answer.followup){
-          void m.channel.sendTyping().catch(()=>{});
-          const commandStarted=Date.now();
-          await new Promise(resolve=>setTimeout(resolve,followupDelayMs));
-          await sendCommandNote(firstMessage,answer.followup);
-          console.log('[FOLLOWUP] Command note elapsedMs='+(Date.now()-commandStarted));
-        }else if(answer.followup){
-          scheduleFollowup(state,revision,m.channel,answer.followup,followupDelayMs,partnerTurn,firstMessage);
-        }
-      } finally { clearInterval(typing); }
-    } catch (error) {
-      console.warn('[AI] Interaction failed: ' + safeError(error.name) + ' ' + (error.message?.startsWith('AI HTTP ') || ['Empty AI response','AI generation timed out','AI generation deadline exceeded'].includes(error.message) ? safeError(error.message) : 'check connectivity or Discord permissions'));
-      if(!ambient)await m.reply({ content: 'I\'m a little busy right now, mind lettin\ a man have his peace? Thank you.', allowedMentions: { parse: [], repliedUser: false } }).catch(() => console.warn('[Discord] Failed to send error reply'));
-    } finally { busy = false; }
-  } catch (error) {
-    console.warn('Request failed:', error.name, error.message?.startsWith('AI HTTP ') ? error.message : 'check configuration or connectivity');
+        return;
+      }
+      if(answer.voiceKey){
+        if(await sendVoice(m,answer.voiceKey,canSend)){noteConversation(m);if(partnerTurn)testing.pending=null;state.ordinary=Math.min(5,state.ordinary+1);return;}
+        if(!canSend())return;
+        await replyIfFresh(({drive:'Take care on your way, alright?',win:'Good luck today. Take care of yourself.',worried:'Try to get a break when you can, alright?',tired:'Get some rest when you can.',trouble:'You really are persistent, huh?',softlove:'Love ya too.'})[answer.voiceKey]||'Heh. Still fond of ya.');
+        return;
+      }
+      const parts=answer.actionTarget?[answer.primary]:emoteMessageParts(answer.primary);
+      const assertFresh=()=>{if(!canSend())throw Error('Turn superseded');};
+      const firstMessage=await sendChatParts(parts,
+        chunk=>{assertFresh();return m.reply({content:chunk,allowedMentions:{parse:[],repliedUser:false,...(answer.actionTarget?{users:[answer.actionTarget]}:{})}});},
+        (chunk,first)=>{assertFresh();return m.reply({content:chunk,allowedMentions:{parse:[],repliedUser:false}});});
+      if(firstMessage){noteConversation(m);completeReturn(activeReturn);}
+      if(ambient&&firstMessage){ambientLast.set(ambientKey(m.channelId,speakerId),Date.now());console.log('[AMBIENT] Sent; cooldown started');}
+      state.ordinary=Math.min(5,state.ordinary+1);
+      if(partnerTurn&&!answer.testFailed&&firstMessage)advanceSecret(testing,true,Boolean(control.kind));
+      if(!canSend())return;
+      if(answer.actionTarget&&answer.followup){
+        void m.channel.sendTyping().catch(()=>{});
+        await new Promise(resolve=>setTimeout(resolve,followupDelayMs));
+        if(canSend())await sendCommandNote(firstMessage,answer.followup);
+      }else if(answer.followup)scheduleFollowup(state,revision,m.channel,answer.followup,followupDelayMs,partnerTurn,firstMessage);
+    }finally{clearInterval(typing);}
+  }catch(error){
+    if(!ticket||ticket.signal.aborted||!canSend())return;
+    console.warn('[TURN] Interaction failed: '+safeError(error.name)+' '+(error.message?.startsWith('AI HTTP ')||['Empty AI response','AI generation timed out','AI generation deadline exceeded'].includes(error.message)?safeError(error.message):'check connectivity or Discord permissions'));
+    if(!ticket.ambient)await replyIfFresh(directUnavailableText);
+  }finally{
+    settleAnchor(key,anchor,false);
+    if(ticket)turns.finish(ticket);
+    if(acquired)busy=false;
   }
 });
 await loadVoiceInventory();
