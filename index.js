@@ -1,6 +1,6 @@
 import { Client, GatewayIntentBits, Events } from 'discord.js';
 import { readFile, readdir } from 'node:fs/promises';
-import { partnerBanter, buildPrompt, conversation, activeExchange, activeReferent, continuityViolation, replyOwner, recallRequested, personalRecall, seriousDistress, supportSnapshot, supportViolation, supportFallback, clean, recycled, isFresh, HISTORY_CUTOFF, allowEmotes, renderApprovedEmotes, EMOTE_GUIDE, GIF_GUIDE, MEMORY_GUIDE, leakedOutput, wrongPartnerAddress, transcriptOutput, isEcho, stockPunchline, approvedEmoteAlias, PARTNER_EMOTES, playfulPartnerSulking, relationshipBoundaryRequest } from './dialogue.js';
+import { partnerBanter, buildPrompt, conversation, activeExchange, activeReferent, continuityViolation, replyOwner, routeReplyContext, socialOpeningViolation, socialOpeningFallback, recallRequested, personalRecall, seriousDistress, supportSnapshot, supportViolation, supportFallback, clean, recycled, isFresh, HISTORY_CUTOFF, allowEmotes, renderApprovedEmotes, EMOTE_GUIDE, GIF_GUIDE, MEMORY_GUIDE, leakedOutput, wrongPartnerAddress, transcriptOutput, isEcho, stockPunchline, approvedEmoteAlias, PARTNER_EMOTES, playfulPartnerSulking, relationshipBoundaryRequest } from './dialogue.js';
 
 const env = process.env;
 // Explicitly verified by the owner; Discord snowflakes remain strings.
@@ -676,7 +676,7 @@ function imageAttachmentInfo(message) {
 }
 function visionInputs(context) {
   if(!visionEnabled||context.initiative)return {present:false,items:[]};
-  const current=context.current?.imageInfo,ref=context.referenced?.imageInfo,items=[];
+  const current=context.current?.imageInfo,ref=(context.referenced||context.quotedBotReference?.row)?.imageInfo,items=[];
   for(const [source,info] of [['current message',current],['explicit reply target',ref]]){
     for(const url of info?.images||[]){
       if(items.length>=2)break;
@@ -749,7 +749,7 @@ const requestTimeout = number('AI_REQUEST_TIMEOUT_MS', 15000, 90000);
 const totalTimeout = number('AI_TOTAL_TIMEOUT_MS', 45000, 120000);
 const modelCooldowns = new Map();
 if(configuredModel&&!defaultModels.includes(configuredModel))console.warn('[CONFIG] Superseding previous chat model with Super VL');
-console.log('[CONFIG] revision=recipient-routing-v57.6 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
+console.log('[CONFIG] revision=recipient-routing-v57.7 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
 function safeModel(value) { return /^[a-zA-Z0-9._/-]+$/.test(value) ? value : '(invalid format)'; }
 const endpoint = (env.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '') + '/chat/completions';
 function safeError(value) {
@@ -1038,6 +1038,8 @@ function physicalClaimInVoice(value) {
 
 async function generate(context, authorId, channelId, guild, followupEligible=false) {
   if(context.current?.authorId!==authorId)throw Error('Current speaker identity mismatch');
+  context=routeReplyContext(context);
+  if(context.foreignReply)console.log('[IDENTITY] Foreign or unverified reply target quarantined; independentOpening='+Boolean(context.referenceOmitted));
   const vision=visionInputs(context);
   const acknowledgment=context.initiative||context.partnerAbsence||context.forceKind||context.secretWaiting||vision.present?null:barePingReply(context);
   if(acknowledgment!==null){
@@ -1048,12 +1050,12 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
   const isPartner = Boolean(profile.partnerId === verifiedPartnerId && authorId === verifiedPartnerId && !context.current?.proxy);
   if(context.initiative&&!isPartner)throw new Error('Daily initiative partner verification failed');
   const originalRows=new Map((context.previous||[]).map(row=>[row.id,row]));
-  const referenceOwner=context.referenced?.bot?replyOwner(context.referenced,originalRows):null;
+  const referenceOwner=context.referenced?.bot?replyOwner(context.referenced,originalRows):context.quotedBotReference?.owner||null;
   const referenceOwnerName=referenceOwner&&!referenceOwner.bot?conversationalName(referenceOwner.authorId,'another member'):'unknown';
-  const identityRules='\nIDENTITY: You exclusively speak as Soshiro Hoshina (Shiro, Shina). Yna, Ynyaa, Hina, Hinami and Shrimp refer to the separate verified partner. They are NEVER your names. The authenticated recipient of THIS turn is '+(isPartner?'Hinami (Yna), your partner':conversationalName(authorId,context.current?.proxy?'an unverified character proxy':'another member')+' (NOT your partner)')+'. Never answer a third-person recognition of Yna as a recognition of yourself. Never roleplay as Yna. A mention of Hoshina in a comparison is not a declaration of attraction. '+(context.referenced?.bot?'The quoted bot message originally targeted '+referenceOwnerName+'; do not assume its recipient was the current person.':'');
+  const identityRules='\nIDENTITY: You exclusively speak as Soshiro Hoshina (Shiro, Shina). Yna, Ynyaa, Hina, Hinami and Shrimp refer to the separate verified partner. They are NEVER your names. The authenticated recipient of THIS turn is '+(isPartner?'Hinami (Yna), your partner':conversationalName(authorId,context.current?.proxy?'an unverified character proxy':'another member')+' (NOT your partner)')+'. Never answer a third-person recognition of Yna as a recognition of yourself. Never roleplay as Yna. A mention of Hoshina in a comparison is not a declaration of attraction. '+((context.referenced?.bot||context.quotedBotReference)?'The quoted bot message originally targeted '+referenceOwnerName+'; do not assume its recipient was the current person.':'');
   const allowPrivateLore = isPartner && privateLoreChannels.has(channelId);
   const initialSupport=supportSnapshot(context);
-  const audioDiscussion=Boolean(context.referenced?.bot&&context.referenced.voiceName)||/\b(?:voice (?:notes?|messages?|recordings?|clips?)|voicemail|recordings?|audio|mp3)\b/i.test(context.current?.text||'');
+  const audioDiscussion=Boolean((context.referenced||context.quotedBotReference?.row)?.voiceName)||/\b(?:voice (?:notes?|messages?|recordings?|clips?)|voicemail|recordings?|audio|mp3)\b/i.test(context.current?.text||'');
   const voiceRequested=(!initialSupport.active&&!initialSupport.recall||context.forceKind==='voice'||requestKind(context.current?.text)==='voice')&&!(context.partnerAbsence&&!context.initiative&&returnGreeting(context.current?.text))&&(!vision.present||context.forceKind==='voice')&&(!audioDiscussion||context.forceKind==='voice'||requestKind(context.current?.text)==='voice')&&dynamicVoiceEligible({...context,isPartner});
   if(context.initiative)context={...context,previous:partnerInitiativeHistory(context.previous),referenced:null};
   else if(voiceRequested&&isPartner)context={...context,previous:partnerVoiceHistory(context.previous)};
@@ -1072,7 +1074,9 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
   context.emotes=allowEmotes(context)?await resolveGuildEmotes(guild):{};
   if(context.forceKind==='voice'&&!ttsReady())return {primary:'Voice generation is not configured yet.',followup:'',testFailed:true};
   context = {...context, previous:(context.previous||[]).filter(row=>!row.bot||row.voiceName||!sceneLeak(row.text)&&!identityConfusion(row.text,replyOwner(row,originalRows)?.text)), referenced:context.referenced?.bot&&!context.referenced.voiceName&&sceneLeak(context.referenced.text)?null:context.referenced};
+  if(context.quotedBotReference?.row&&!context.quotedBotReference.row.voiceName&&sceneLeak(context.quotedBotReference.row.text))context={...context,quotedBotReference:null};
   context={...context,continuityFocus:activeExchange(context),support:supportSnapshot(context)};
+  if(context.socialOpening)followupEligible=false; // a short social opening needs one coherent response
   if(context.support.active||context.support.recall){
     followupEligible=false;
     console.log('[SUPPORT] Serious='+context.support.active+' recall='+context.support.recall+' ownRecallRows='+context.support.evidence.length+' workPayLoss='+context.support.payLoss);
@@ -1081,7 +1085,7 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
   if(context.continuityFocus.length)console.log('[CONTINUITY] Linked exchange rows='+context.continuityFocus.length+' explicitReply='+Boolean(context.referenced?.bot)+' selfReferent='+Boolean(linkedReferent));
   let continuityRejected=false;
   const grounded=(value,ctx=context,followup=false)=>{
-    const reason=supportViolation(value,ctx)||continuityViolation(value,ctx);
+    const reason=supportViolation(value,ctx)||socialOpeningViolation(value,ctx)||continuityViolation(value,ctx);
     if(!reason)return true;
     if(!followup)continuityRejected=true;
     console.log('[CONTINUITY] Rejected '+(followup?'follow-up':'reply')+' reason='+reason);
@@ -1126,6 +1130,7 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
     if(context.initiative){messages[0].content+='\nFINAL INITIATIVE RULE: The recipient is Hinami, but no person just spoke. The final user message is an internal scheduling cue, not chat from her. Do not make historical claims about her actions or words. Ask a neutral question or express your own affection instead.';}
     messages[0].content+=partnerConcernRules(context,isPartner);
     if(context.support.active||context.support.recall)messages[0].content+='\nFINAL SUPPORT AND RECALL OVERRIDE: Read the recent same-author text and any authored recall evidence before answering. The latest linked reply and all nearby standalone messages by that person are one exchange. If they have already explained a problem, do not reset the conversation or ask what happened. A pay deduction is not a purchase. Acknowledge the specific issue and offer sincere, grounded comfort when requested. No blaming, teasing, mocking, affection as a reward, revenge or threats against real people. Use words, not just a reaction. No optional follow-up.';
+    if(context.socialOpening)messages[0].content+='\nFINAL SOCIAL OPENING: Answer what was actually said. Do not invent trouble, a reason for their greeting, a previous question they did not ask or a transferred personal state. A neutral check-in is fine. Keep a greeting or affectionate call brief; no optional follow-up.';
     if(context.support.repair)messages[0].content+='\nREPAIR: Apologize for your own misread and acknowledge the actual explanation. Say naturally that you read the exchange out of order or jumped to the wrong conclusion. Do not invent offscreen work, blame her, or mention bot mechanics.';
     const promptChars=messages.reduce((n,m)=>n+m.content.length,0);
     if(vision.items.length){
@@ -1207,7 +1212,7 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
     return {primary,followup};
   };
   const candidates=modelChain.filter(m=>(!vision.items.length||m===visionModel)&&(modelCooldowns.get(m)||0)<=Date.now());
-  if(!candidates.length){if(!context.ambient&&!vision.present&&supportFallback(context))return {primary:supportFallback(context),followup:''};if(context.partnerAbsence&&!context.initiative&&returnGreeting(context.current?.text))return {primary:returnCheckinText,followup:''};console.warn('[AI] All eligible conversational endpoints cooling down');if(vision.present)return context.ambient?{skip:true}:{primary:imageUnavailableReply,followup:''};throw new Error('Empty AI response');}
+  if(!candidates.length){if(!context.ambient&&!vision.present&&supportFallback(context))return {primary:supportFallback(context),followup:''};if(context.partnerAbsence&&!context.initiative&&returnGreeting(context.current?.text))return {primary:returnCheckinText,followup:''};if(!vision.present&&socialOpeningFallback(context))return {primary:socialOpeningFallback(context),followup:''};console.warn('[AI] All eligible conversational endpoints cooling down');if(vision.present)return context.ambient?{skip:true}:{primary:imageUnavailableReply,followup:''};throw new Error('Empty AI response');}
   for(let i=0;i<candidates.length;i++){
     if(deadline-Date.now()<=0)break;
     const selected=candidates[i];
@@ -1239,6 +1244,8 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
   if(context.ambient)return {skip:true};
   const sincereFallback=supportFallback(context);
   if(sincereFallback)return {primary:sincereFallback,followup:''};
+  const openingFallback=socialOpeningFallback(context);
+  if(openingFallback)return {primary:openingFallback,followup:''};
   // Only use a brief repair after all eligible models fail the continuity gate.
   if(continuityRejected&&!context.forceKind&&!context.initiative&&!context.secretWaiting)return {primary:linkedReferent?"Ah, you meant me. I got my wires crossed there.":"Wait, I got sidetracked there. Sorry about that.",followup:''};
   if(context.forceKind)return {primary:'Could not produce that recording or reaction right now. Try asking again.',followup:'',testFailed:true};
