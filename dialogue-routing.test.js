@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {routeReplyContext, socialOpening, socialOpeningViolation, socialOpeningFallback, activeExchange, conversation, activeReferent, continuityViolation, supportSnapshot, supportViolation, supportFallback, replyOwner} from './dialogue.js';
+import {routeReplyContext, socialOpening, socialOpeningViolation, socialOpeningFallback, activeExchange, conversation, activeReferent, continuityViolation, supportSnapshot, supportViolation, supportFallback, replyOwner, voiceRecycled, recycled} from './dialogue.js';
 
 const now=Date.parse('2026-12-25T15:00:00+08:00');
 const yna='100000000000000003', other='100000000000000001', shiro='100000000000000002';
@@ -119,4 +119,21 @@ test('gift referent remains the bot in a verified same-recipient chain',()=>{
   const c=routed(human('c',yna,'Yes, you really are.','b'),b,[h,b]);
   assert.equal(activeReferent(c)?.noun,'present');
   assert.equal(continuityViolation('Open your present already.',c),'switched-referent');
+});
+
+test('voice overlap with old dialogue is allowed without weakening text anti-repetition',()=>{
+  const current={text:'I missed you.'};
+  const previous=[{bot:true,text:'It is always good to hear from you, you know.'}];
+  const reply='It is always good to hear from you, you know. Missed you too.';
+  assert.equal(recycled(reply,{current,previous}),true);
+  assert.equal(voiceRecycled(reply,{current,previous}),false);
+});
+test('voice repetition still rejects copying the current member',()=>{
+  assert.equal(voiceRecycled('I wanted to hear your voice.',{current:{text:'I wanted to hear your voice.'},previous:[]}),true);
+});
+test('voice repetition rejects an immediately repeated entire long recording unless requested again',()=>{
+  const line='Heh, you have been working hard lately. Take it easy when you get home.';
+  const previous=[{bot:true,voiceName:'generated',voiceTranscript:line}];
+  assert.equal(voiceRecycled(line,{current:{text:'Love you.'},previous}),true);
+  assert.equal(voiceRecycled(line,{current:{text:'Play that again, please.'},previous}),false);
 });

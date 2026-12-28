@@ -183,3 +183,121 @@ test('nonpartner cannot get voice or romantic action via an output marker',async
   assert.equal(sent.at(-1).files.length,0);
   assert.doesNotMatch(sent.at(-1).content,/-kiss|\[\[ACTION/);
 });
+
+// V58.1: exercise actual selection, validation, synthesis and delivery as a unit.
+const script=(line)=>'[[VOICE]]\nFor_you\n'+line;
+test('V58.1 natural affectionate shared phrasing survives the voice-only repetition gate',async()=>{
+  reset();Math.random=()=>.20;
+  const old=message(partner,'Shiro, how are you?');
+  message(bot,'It is always good to hear from you, you know.',old);
+  provider=async()=>completion(script('It is always good to hear from you, you know. Missed you too.'));
+  const current=message(partner,'Shiro, I miss you.');
+  await handler(current);
+  assert.equal(requests.length,1);
+  assert.equal(sent.at(-1).target,current.id);
+  assert.equal(sent.at(-1).files.length,1);
+});
+test('V58.1 explicit VM abbreviation works without developer mode or a lucky random roll',async()=>{
+  reset();
+  provider=async()=>completion(script('Heh. Here ya go, shrimp.'));
+  const current=message(partner,'VM please');
+  await handler(current);
+  assert.equal(requests.length,1);
+  assert.equal(sent.at(-1).target,current.id);
+  assert.equal(sent.at(-1).files.length,1);
+});
+test('V58.1 another recording can be explicitly requested in reply to a real recording',async()=>{
+  reset();
+  provider=async()=>completion(script('Here is a little something for you.'));
+  const first=message(partner,'Shiro, send me a VM.');
+  await handler(first);
+  const recording=sent.at(-1).message;
+  assert.equal(sent.at(-1).files.length,1);
+  provider=async()=>completion(script('Heh, one more then. Take care of yourself.'));
+  const next=message(partner,'Again please',recording);
+  await handler(next);
+  assert.equal(sent.at(-1).target,next.id);
+  assert.equal(sent.at(-1).files.length,1);
+});
+test('V58.1 brief distress can receive a grounded comforting voice',async()=>{
+  reset();Math.random=()=>.20;
+  provider=async()=>completion(script("I'm sorry you're overwhelmed. Take a breath. We can talk through it when you're ready."));
+  const current=message(partner,"Shiro, I'm overwhelmed. Comfort me please.");
+  await handler(current);
+  assert.match(requests[0].body.messages[0].content,/SERIOUS CONVERSATION OVERRIDE/);
+  assert.equal(sent.at(-1).target,current.id);
+  assert.equal(sent.at(-1).files.length,1);
+});
+test('V58.1 detailed financial distress still gets contextual text',async()=>{
+  reset();Math.random=()=>0;
+  const first=message(partner,'They are giving me a pay cut because of a billing mistake.');
+  const prior=message(bot,'That sounds unfair.',first);
+  provider=async()=>completion("A billing mistake shouldn't cost you your pay. I'm sorry.");
+  const current=message(partner,'Shiro, comfort me about the pay cut.',prior);
+  await handler(current);
+  assert.doesNotMatch(requests[0].body.messages[0].content,/FINAL OUTPUT FORMAT OVERRIDE/);
+  assert.equal(sent.at(-1).files.length,0);
+  assert.match(sent.at(-1).content,/pay/);
+});
+test('V58.1 explicit request is still subject to recipient validation; corrected model is used',async()=>{
+  reset();
+  provider=async()=>completion(script(requests.length===1?'Hey, Max. I love you.':'Heh, missed ya too, shrimp.'));
+  const current=message(partner,'Shiro, send me a VM.');
+  await handler(current);
+  assert.equal(requests.length,2);
+  assert.match(requests[1].body.messages[0].content,/previous audio script was unusable/);
+  assert.equal(sent.at(-1).files.length,1);
+});
+test('V58.1 a voice cannot import another member’s schedule',async()=>{
+  reset();
+  const foreign=message(other,'My day off is tomorrow. I work at the airport.');
+  message(bot,'Enjoy your day off tomorrow.',foreign);
+  provider=async()=>completion(script(requests.length===1?'Enjoy your day off tomorrow.':'Heh, good to hear from ya.'));
+  const current=message(partner,'Shiro, send me a voice message.');
+  await handler(current);
+  assert.doesNotMatch(JSON.stringify(requests[0].p),/airport/);
+  assert.equal(requests.length,2);
+  assert.equal(sent.at(-1).target,current.id);
+  assert.equal(sent.at(-1).files.length,1);
+});
+test('V58.1 other member asking for VM cannot synthesize or receive audio',async()=>{
+  reset();
+  let ttsCalls=0;tts=async()=>{ttsCalls++;throw Error('unexpected');};
+  provider=async()=>completion(requests.length===1?script('I missed you.'): 'I only send those to my partner.');
+  const current=message(other,'Shiro, send me a VM.');
+  await handler(current);
+  assert.equal(ttsCalls,0);
+  assert.equal(sent.at(-1).target,current.id);
+  assert.equal(sent.at(-1).files.length,0);
+});
+test('V58.1 a voice-only boundary stays text even on an affectionate turn',async()=>{
+  reset();Math.random=()=>0;
+  provider=async()=>completion('Missed ya too. Text is fine.');
+  const current=message(partner,'Shiro, I miss you, but no VMs please.');
+  await handler(current);
+  assert.doesNotMatch(requests[0].body.messages[0].content,/FINAL OUTPUT FORMAT OVERRIDE/);
+  assert.equal(sent.at(-1).files.length,0);
+});
+test('V58.1 failed synthesis delivers validated words, without claiming a recording was sent',async()=>{
+  reset();
+  provider=async()=>completion(script('Hey, take care of yourself today.'));
+  tts=async()=>new Response('Unavailable',{status:503});
+  const current=message(partner,'Shiro, VM please.');
+  await handler(current);
+  assert.equal(sent.at(-1).files.length,0);
+  assert.equal(sent.at(-1).content,'Recording didn’t go through. Hey, take care of yourself today.');
+});
+
+test('V58.1 spontaneous voice does not immediately repeat after a recording',async()=>{
+  reset();Math.random=()=>0;
+  provider=async()=>completion(script('Heh. Good to hear from you, shrimp.'));
+  const first=message(partner,'Shiro, I miss you.');
+  await handler(first);
+  assert.equal(sent.at(-1).files.length,1);
+  provider=async()=>completion('Love ya too.');
+  const current=message(partner,'Shiro, love you.');
+  await handler(current);
+  assert.equal(sent.at(-1).target,current.id);
+  assert.equal(sent.at(-1).files.length,0);
+  assert.doesNotMatch(requests.at(-1).body.messages[0].content,/FINAL OUTPUT FORMAT OVERRIDE/);
+});

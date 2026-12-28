@@ -883,6 +883,18 @@ export function recycled(answer,context){
   }
   return false;
 }
+// Speech is shorter and naturally reuses familiar expressions. Retain the
+// member-echo gate, but do not apply the seven-word text overlap rule to audio.
+// Suppress a verbatim long recording just sent, unless they asked to hear it again.
+export function voiceRecycled(answer,context){
+  const latest=String(context.current?.text||'');
+  if(isEcho(answer,latest))return true;
+  const a=words(answer),b=words(latest);
+  if(b.length>=3&&a.length>b.length&&b.every((w,i)=>a[i]===w))return true;
+  if(a.length<10||/\b(?:again|repeat|another|one more|same (?:voice|recording|message))\b/i.test(latest))return false;
+  return (context.previous||[]).filter(r=>r.bot).slice(-3)
+    .some(r=>r.voiceName&&r.voiceTranscript&&isEcho(answer,r.voiceTranscript));
+}
 export function clean(answer,truncated=false){
   let text=String(answer||'').replace(/<think>[\s\S]*?<\/think>/gi,'').trim();
   if(/<think>/i.test(text))return '';

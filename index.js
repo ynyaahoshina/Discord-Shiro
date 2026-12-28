@@ -1,7 +1,7 @@
 import { Client, GatewayIntentBits, Events } from 'discord.js';
 import {TurnCoordinator,turnKey,quietWindow,stopIntent,recipientViolation,topicState} from './conversation-engine.js';
 import { readFile, readdir } from 'node:fs/promises';
-import { partnerBanter, buildPrompt, conversation, activeExchange, activeReferent, conversationViolation, replyOwner, routeReplyContext, socialOpening, socialOpeningFallback, recallRequested, personalRecall, seriousDistress, supportSnapshot, supportFallback, clean, recycled, isFresh, HISTORY_CUTOFF, allowEmotes, renderApprovedEmotes, EMOTE_GUIDE, GIF_GUIDE, MEMORY_GUIDE, leakedOutput, wrongPartnerAddress, transcriptOutput, isEcho, stockPunchline, approvedEmoteAlias, PARTNER_EMOTES, playfulPartnerSulking, relationshipBoundaryRequest } from './dialogue.js';
+import { partnerBanter, buildPrompt, conversation, activeExchange, activeReferent, conversationViolation, replyOwner, routeReplyContext, socialOpening, socialOpeningFallback, recallRequested, personalRecall, seriousDistress, supportSnapshot, supportFallback, clean, recycled, voiceRecycled, isFresh, HISTORY_CUTOFF, allowEmotes, renderApprovedEmotes, EMOTE_GUIDE, GIF_GUIDE, MEMORY_GUIDE, leakedOutput, wrongPartnerAddress, transcriptOutput, isEcho, stockPunchline, approvedEmoteAlias, PARTNER_EMOTES, playfulPartnerSulking, relationshipBoundaryRequest } from './dialogue.js';
 
 const env = process.env;
 // Explicitly verified by the owner; Discord snowflakes remain strings.
@@ -58,11 +58,16 @@ const ttsReady=()=>env.ELEVENLABS_ENABLED==='true'&&Boolean(env.ELEVENLABS_API_K
 const secretPhrase=env.SECRET_TEST_PHRASE||'';
 const testStates=new Map();
 const testState=id=>{if(!testStates.has(id))testStates.set(id,{developer:false,pending:null,secret:null});return testStates.get(id);};
+function voiceDeclined(value) {
+  const line=String(value||'').replace(/[’‘]/g,"'");
+  return /\b(?:no (?:more )?|(?:don't|do not|dont|never|stop)\s+(?:send(?:ing)?|play(?:ing)?|record(?:ing)?|use|mak(?:e|ing)|want|need)\b.{0,40}\b)(?:voice(?:\s+(?:messages?|notes?|recordings?|clips?))?|vms?|vns?|audio|recordings?|mp3)\b/i.test(line)||/\b(?:text (?:me|only|instead)|just text|not (?:a )?(?:vm|voice message|voice note))\b/i.test(line);
+}
 function requestKind(value) {
-  const text=String(value||'');
-  if(/\b(?:don't|do not|stop|no more|never)\s+(?:send|play|record|use|make)\b/i.test(text))return '';
-  if(/\b(?:send|play|record|make|give|hear|want|need)\b.{0,60}\b(?:voice(?:\s+(?:message|note|recording|clip))?|recording|audio|mp3)\b|\b(?:voice recording|voice note|voice message)\s*(?:please|pls)\b/i.test(text))return 'voice';
-  if(/^(?:just\s+)?(?:one\s+|another\s+|a\s+)?(?:good\s*night\s+|good\s*morning\s+)?(?:voice recording|voice note|voice message|recording)(?:\s+please)?[.!?]*$/i.test(text.trim()))return 'voice';
+  const text=String(value||'').replace(/^(?:hey[, ]+)?(?:shiro|shina|hoshina|soshiro)[, !:]+/i,'');
+  if(voiceDeclined(text)||/\b(?:don't|do not|stop|no more|never)\s+(?:send|play|record|use|make)\b/i.test(text))return '';
+  if(/\b(?:why|how come)\b.{0,80}\b(?:anymore|lately|stopped|less often)\b/i.test(text))return '';
+  if(/\b(?:send|play|record|make|give|hear|want|need|gimme|can i have)\b.{0,60}\b(?:voice(?:\s+(?:messages?|notes?|recordings?|clips?))?|recordings?|audio|mp3|vms?|vns?)\b|\b(?:voice recording|voice note|voice message|vm|vn)\s*(?:please|pls|plz)\b|\b(?:can|could|would|will) you (?:vm|vn) (?:me|please)\b/i.test(text))return 'voice';
+  if(/^(?:just\s+)?(?:one\s+|another\s+|a\s+)?(?:good\s*night\s+|good\s*morning\s+)?(?:voice recording|voice note|voice message|recording|vm|vn)(?:\s+(?:please|pls|plz))?[.!?]*$/i.test(text.trim()))return 'voice';
   if(/\b(?:send|show|use|give|post)\b.{0,70}\b(?:gif|artwork|image)\b|\b(?:gif|mem)_[a-z0-9_]+\b/i.test(text))return 'gif';
   if(/\b(?:send|show|use|give|post)\b.{0,60}\b(?:emote|emoji|reaction)\b/i.test(text))return 'emote';
   return '';
@@ -327,18 +332,37 @@ async function synthesizeVoice(voice,authorId,signal=null) {
   console.log('[VOICE] Generated recording spokenChars='+[...validated.spoken].length+' inputChars='+[...validated.script].length);
   return {attachment:data,name:validated.name};
 }
+function voiceUrgent(text){
+  return /\b(?:emergency|can't breathe|cannot breathe|chest pain|kill myself|end my life|hurt myself|in danger|bleeding badly)\b/i.test(String(text||'').replace(/[’‘]/g,"'"));
+}
+function explicitVoiceRequest(context){
+  if(requestKind(context.current?.text)==='voice')return true;
+  const ref=context.referenced;
+  return Boolean(ref?.bot&&ref.voiceName&&/^(?:shiro[, ]+)?(?:again|one more|another(?: one)?|more|encore)(?:\s+(?:please|pls|plz))?[.!?\s]*$/i.test(String(context.current?.text||'').trim()));
+}
 function dynamicVoiceEligible(context,random=Math.random) {
-  if(!context.isPartner||!ttsReady())return false;
-  if(context.forceKind==='voice')return true;
-  if(context.ambient)return false;
-  if(context.initiative)return Boolean(context.voiceInitiative);
-  if(context.forceKind||voiceBoundary(context.current?.text)||context.secretWaiting)return false;
-  const recent=(context.previous||[]).filter(r=>r.bot).at(-1);
-  if(recent?.voiceName)return false;
+  if(!context.isPartner||!ttsReady()||context.ambient)return false;
   const text=String(context.current?.text||'');
+  if(voiceBoundary(text)||voiceDeclined(text)||voiceUrgent(text)||context.secretWaiting)return false;
+  if(context.forceKind==='voice')return true;
+  if(context.initiative)return Boolean(context.voiceInitiative);
+  if(context.forceKind)return false;
+  const explicit=explicitVoiceRequest(context);
+  const support=context.support||supportSnapshot(context);
+  // Context-heavy repair and recall deserve a complete answer, not a short recording.
+  // Explicit requests can still receive grounded audio when the situation is suitable.
+  if(support.recall||support.repair||support.needsContext)return false;
+  if(explicit)return true;
+  const recent=(context.previous||[]).filter(r=>r.bot).at(-1);
+  if(recent?.voiceName)return false; // keep spontaneous audio from becoming a barrage
+  if(support.active){
+    // A short, contextual reassurance is often a better medium than typed banter.
+    // Never compress a detailed work/financial explanation or urgent situation into audio.
+    if(support.payLoss||text.length>240)return false;
+    return random()<.40;
+  }
   if(partnerBanter(context,context.previous||[]).includes('boldly'))return random()<.40;
-  if(requestKind(text)==='voice')return random()<.40;
-  if(/\b(?:miss (?:you|ya)|love (?:you|ya)|exhausted|overwork(?:ed)?|so tired|bad day|need a break|drive home|going to work|head(?:ing)? home|kiss|blush|fluster)\b/i.test(text))return random()<.30;
+  if(/\b(?:miss (?:you|ya)|love (?:you|ya)|exhausted|overwork(?:ed)?|so tired|bad day|need a break|drive home|going to work|head(?:ing)? home|kiss(?:es|ing)?|make\s*out|blush|fluster|hug(?:s)?|cuddle|hold me|need you|good\s?night|good\s?morning)\b/i.test(text))return random()<.35;
   return false;
 }
 for (const key of ['DISCORD_BOT_TOKEN', 'NVIDIA_API_KEY', 'ALLOWED_CHANNEL_IDS', 'ALLOWED_GUILD_IDS']) {
@@ -575,7 +599,7 @@ async function loadVoiceInventory() {
   }catch(error){console.warn('[VOICE] Inventory unavailable: '+safeError(error.name));}
 }
 function chooseVoice(context,now=Date.now(),random=Math.random,available=installedVoices) {
-  if(!context.isPartner||context.current?.authorId!=='399942598791266304')return '';
+  if(!context.isPartner||context.current?.authorId!==verifiedPartnerId)return '';
   const current=context.current||{};
   const text=String(current.text||'').replace(/[’‘]/g,"'");
   const banter=partnerBanter(context,context.previous||[]);
@@ -592,7 +616,7 @@ function chooseVoice(context,now=Date.now(),random=Math.random,available=install
   };
   const boundary=/\b(?:leave me alone|give me (?:some )?space|stop (?:it|flirting|teasing|talking|messaging|pinging|joking|sending)|don't (?:talk to|message|ping|flirt with|tease) me|do not (?:talk to|message|ping|flirt with|tease) me|not joking|i mean it|unsafe|suicid\w*|self.harm|break up)\b/i;
   const recent=(context.continuityFocus||activeExchange(context)).filter(r=>!r.bot&&r.authorId===current.authorId&&r.id!==current.id&&now-r.timestamp>=0&&now-r.timestamp<=15*60*1000);
-  if(boundary.test(text)||recent.some(r=>boundary.test(r.text||'')))return '';
+  if(voiceDeclined(text)||voiceBoundary(text)||voiceUrgent(text)||boundary.test(text)||recent.some(r=>boundary.test(r.text||'')))return '';
   if(context.initiative)return pick(['badday','badday','win','win','miss'],0.25);
   if(banter.includes('serious concern'))return '';
   const byId=new Map(rows.map(r=>[r.id,r]));
@@ -771,7 +795,7 @@ const requestTimeout = number('AI_REQUEST_TIMEOUT_MS', 15000, 90000);
 const totalTimeout = number('AI_TOTAL_TIMEOUT_MS', 45000, 120000);
 const modelCooldowns = new Map();
 if(configuredModel&&!defaultModels.includes(configuredModel))console.warn('[CONFIG] Superseding previous chat model with Super VL');
-console.log('[CONFIG] revision=conversation-engine-v58.0 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
+console.log('[CONFIG] revision=conversation-engine-v58.1 models='+modelChain.join(' -> ')+' requestTimeoutMs='+requestTimeout+' totalTimeoutMs='+totalTimeout);
 function safeModel(value) { return /^[a-zA-Z0-9._/-]+$/.test(value) ? value : '(invalid format)'; }
 const endpoint = (env.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '') + '/chat/completions';
 function safeError(value) {
@@ -1073,10 +1097,11 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
   const allowPrivateLore = isPartner && privateLoreChannels.has(channelId);
   context={...context,isPartner,continuityFocus:activeExchange(context)};
   const initialSupport=supportSnapshot(context);
-  const audioDiscussion=Boolean((context.referenced||context.quotedBotReference?.row)?.voiceName)||/\b(?:voice (?:notes?|messages?|recordings?|clips?)|voicemail|recordings?|audio|mp3)\b/i.test(context.current?.text||'');
-  const voiceRequested=(!initialSupport.active&&!initialSupport.recall||context.forceKind==='voice'||requestKind(context.current?.text)==='voice')&&!(context.partnerAbsence&&!context.initiative&&returnGreeting(context.current?.text))&&(!vision.present||context.forceKind==='voice')&&(!audioDiscussion||context.forceKind==='voice'||requestKind(context.current?.text)==='voice')&&dynamicVoiceEligible({...context,isPartner});
+  const audioDiscussion=Boolean((context.referenced||context.quotedBotReference?.row)?.voiceName)||/\b(?:voice (?:notes?|messages?|recordings?|clips?)|voicemail|recordings?|audio|mp3|vms?|vns?)\b/i.test(context.current?.text||'');
+  const voiceRequested=!(context.partnerAbsence&&!context.initiative&&returnGreeting(context.current?.text))&&(!vision.present||context.forceKind==='voice')&&(!audioDiscussion||context.forceKind==='voice'||explicitVoiceRequest(context))&&dynamicVoiceEligible({...context,isPartner,support:initialSupport});
   if(context.initiative)context={...context,previous:partnerInitiativeHistory(context.previous),referenced:null};
   console.log('[CONTEXT] personal='+context.previous.length+' group='+(context.groupDiscussion||[]).length+' topic='+topicState(context).reason);
+  if(isPartner&&!context.ambient)console.log('[VOICE] Selection selected='+voiceRequested+' configured='+ttsReady()+' explicit='+Boolean(explicitVoiceRequest(context)||context.forceKind==='voice')+' support='+initialSupport.active);
   const voiceKey=!initialSupport.active&&!initialSupport.recall&&!context.partnerAbsence&&!audioDiscussion&&!vision.present&&!context.ambient&&!voiceRequested&&!context.forceKind&&!context.secretWaiting&&(!context.initiative||!ttsReady())?chooseVoice({...context,isPartner}):'';
   if(voiceKey)return {voiceKey,primary:'',followup:''};
   const mediaOverride=isPartner&&['gif','emote'].includes(context.forceKind);
@@ -1099,6 +1124,7 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
   const linkedReferent=activeReferent(context,context.continuityFocus);
   if(context.continuityFocus.length)console.log('[CONTINUITY] Linked exchange rows='+context.continuityFocus.length+' explicitReply='+Boolean(context.referenced?.bot)+' selfReferent='+Boolean(linkedReferent));
   let continuityRejected=false;
+  let voiceFailureReason='';
   const grounded=(value,ctx=context,followup=false,primary='')=>{
     const reason=conversationViolation(value,ctx,{primary,knownNames:familiarMemberNames});
     if(!reason)return true;
@@ -1137,7 +1163,7 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
     const timeContext='\nCurrent local date and time for your fictional Japan setting: '+japanClock()+'. Use the supplied current Japanese date and time as your own clock whenever asked for the time, or when discussing today, tomorrow, meals, greetings, bedtime, or other time-sensitive topics. Answer in Japan Standard Time by default unless the member explicitly asks for a different timezone; label JST when giving an exact time. Japan is one hour ahead of the Philippines. Let your own local time inform casual conversation naturally, without announcing the clock unnecessarily. Do not assume every member shares your timezone, or invent actual meals, work shifts, location or activities from the clock alone.';
     const messages = conversation(system+timeContext+'\nCurrent Philippine date: '+manilaDate(started)+'. Interpret Hinami’s schedule in Philippine time. Historical relative dates must use the date of their original message. Do not assume an old day-off plan is still tomorrow.'+followupInstruction(followupEligible&&!voiceRequested&&!context.forceKind&&!context.secretWaiting&&!context.ambient,isPartner), {...context,now:started});
     if(continuityRejected)messages[0].content+='\nA preceding draft was inconsistent with the linked exchange. Correct the referent and respond to the exact current message without introducing new participants or premises.';
-    if(voiceRequested)messages[0].content+='\nFINAL OUTPUT FORMAT OVERRIDE: Generate an actual audio script, not a Discord chat reply. '+voiceDirections;
+    if(voiceRequested)messages[0].content+='\nFINAL OUTPUT FORMAT OVERRIDE: Generate an actual audio script, not a Discord chat reply. '+voiceDirections+(context.support.active?' For this serious exchange, acknowledge the actual situation gently in your own words. No mock anger, sarcasm or bargaining.':'')+(voiceFailureReason?' A previous audio script was unusable ('+voiceFailureReason+'). Send a fresh, concise, grounded script in the exact requested format. Do not mention the rejection.':'');
     if(context.ambient)messages[0].content+='\n'+ambientRules;
     messages[0].content+='\nEMOTE CHAT: Occasionally, when approved media is available and a single expression fully communicates a natural reaction to the latest message (e.g. a joke, playful sulking, a cute gesture or harmless surprise), you may send ONLY one approved custom emote alias as the entire primary response. No filler, caption or follow-up is needed. Use this sparingly; a substantive question, factual request, important update, serious concern or genuine boundary deserves words. Never use an emote to dodge a question. If you choose dialogue and an emote, put the alias at the beginning or end; the app may send it separately at larger size. Do not output extra emotes or invent aliases.';
     messages[0].content+=identityRules+speakerAttributionRules+petNameRules+chibiRules+distanceContinuity(isPartner)+'\nFINAL CHAT STYLE: Natural conversation comes first. Do not force a punchline, comparison, exaggerated metaphor or teasing remark. A plain relevant response is enough. If somebody likes or defends something, acknowledge it and move on instead of repeatedly mocking it. Keep Hoshina’s own opinions and wit; do not imitate generic internet captions or stock AI constructions. If an optional second message adds no new thought, omit it. Apply this equally to image replies and voice scripts.';
@@ -1177,18 +1203,34 @@ async function generate(context, authorId, channelId, guild, followupEligible=fa
     const rawContent=typeof content==='string'?content:Array.isArray(content)?content.filter(x=>x?.type==='text'&&typeof x.text==='string').map(x=>x.text).join(''):'';
     if(context.ambient&&rawContent.trim()==='[[SKIP]]'&&!context.partnerAbsence)return {skip:true};
     if(voiceRequested&&choice?.finish_reason!=='length'){
-      const voiceValid=voice=>Boolean(voice&&!physicalClaimInVoice(voice.spoken)&&(!context.initiative||!initiativeRecollection(voice.spoken))&&!wrongPartnerAddress(voice.spoken)&&!identityConfusion(voice.spoken,context.current?.text)&&!transcriptOutput(voice.spoken,context)&&!rawSocialOutput(voice.spoken)&&!recycled(voice.spoken,context)&&!contradictsVoiceHistory(voice.spoken,context)&&grounded(voice.spoken)&&!leakedOutput(voice.spoken,messages[0]?.content||'')&&!sceneLeak(voice.spoken));
+      // Repetition is voice-specific; every authorization and grounding gate remains shared.
+      const voiceIssue=voice=>{
+        if(!voice)return 'invalid format or length';
+        const v=voice.spoken;
+        if(physicalClaimInVoice(v)||context.initiative&&initiativeRecollection(v)||sceneLeak(v))return 'unsupported scene or claim';
+        if(wrongPartnerAddress(v)||identityConfusion(v,context.current?.text))return 'wrong speaker or recipient';
+        if(transcriptOutput(v,context)||rawSocialOutput(v)||leakedOutput(v,messages[0]?.content||''))return 'invalid spoken content';
+        if(voiceRecycled(v,context))return 'copied member or recent full recording';
+        if(contradictsVoiceHistory(v,context)||!grounded(v))return 'continuity or context mismatch';
+        return '';
+      };
       const voice=parseVoiceOutput(rawContent);
-      if(voiceValid(voice))return {voice,primary:voice.spoken,followup:''};
-      // Some models return only the dialogue rather than the envelope. Accept only short, safe plain speech on a selected voice turn.
-      if(!internalVoiceMarker(rawContent)&&!leakedOutput(rawContent,messages[0]?.content||'')&&!sceneLeak(rawContent)&&!transcriptOutput(rawContent,context)&&!wrongPartnerAddress(rawContent)&&!identityConfusion(rawContent,context.current?.text)&&grounded(rawContent)&&!rawSocialOutput(rawContent)&&!/\[\[|https?:|<a?:|:[A-Za-z0-9_]+:/.test(rawContent)){
+      let issue=voiceIssue(voice);
+      if(!issue)return {voice,voiceExplicit:explicitVoiceRequest(context)||context.forceKind==='voice',primary:voice.spoken,followup:''};
+      // Some models return only dialogue. Convert valid short speech, not metadata.
+      if(!internalVoiceMarker(rawContent)&&!/\[\[|https?:|<a?:|:[A-Za-z0-9_]+:/.test(rawContent)){
         const plain=rawContent.trim();
         const fallback=parseVoiceOutput('[[VOICE]]\n'+plain.split(/\s+/).slice(0,5).join('_')+'\n'+plain);
-        if(voiceValid(fallback))return {voice:fallback,primary:fallback.spoken,followup:''};
+        if(fallback){
+          issue=voiceIssue(fallback);
+          if(!issue)return {voice:fallback,voiceExplicit:explicitVoiceRequest(context)||context.forceKind==='voice',primary:fallback.spoken,followup:''};
+        }
       }
+      voiceFailureReason=issue;
+      console.log('[VOICE] Script rejected reason='+issue);
       if(context.forceKind==='voice'||context.initiative)return null;
     }
-    if(internalVoiceMarker(rawContent))return null;
+    if(internalVoiceMarker(rawContent)){if(voiceRequested&&!voiceFailureReason)voiceFailureReason='incomplete audio script';return null;}
     const separated=separateFollowup(rawContent,followupEligible&&!context.forceKind&&!context.secretWaiting,choice?.finish_reason==='length');
     const action=context.support.recall||context.support.active||context.partnerAbsence&&returnGreeting(context.current?.text)?null:resolveSocialAction(separated.primary,social.options,separated.primaryTruncated||choice?.finish_reason==='length');
     if(action&&!context.forceKind&&!context.secretWaiting&&!voiceRequested){
@@ -1540,7 +1582,7 @@ client.on(Events.MessageCreate, async m => {
     // may be promoted when the verified partner returns after a long absence.
     const returnCandidate=partnerTurn&&!addressed&&!continuationTurn&&!elsewhere&&!modeCommand&&!exactSecret&&!testRequest&&!secretContinuation&&!testing.developer&&!testing.secret&&!voiceBoundary(raw)&&greeting?await pendingReturn(m):null;
     const returnGreetingTurn=Boolean(returnCandidate&&greeting);
-    const priorityPartnerRequest=partnerTurn&&m.channelId===initiativeChannel&&!elsewhere&&!modeCommand&&!exactSecret&&!testRequest&&!secretContinuation&&!testing.developer&&!testing.secret&&(personalRecall(raw)||selfNamePattern.test(raw)&&(recallRequested(raw)||seriousDistress(raw)||/\b(?:typing|send(?:ing)?)\b/i.test(raw))||/\b(?:comfort|console|reassure) me\b/i.test(raw));
+    const priorityPartnerRequest=partnerTurn&&m.channelId===initiativeChannel&&!elsewhere&&!modeCommand&&!exactSecret&&!testRequest&&!secretContinuation&&!testing.developer&&!testing.secret&&(requestKind(raw)==='voice'||personalRecall(raw)||selfNamePattern.test(raw)&&(recallRequested(raw)||seriousDistress(raw)||/\b(?:typing|send(?:ing)?)\b/i.test(raw))||/\b(?:comfort|console|reassure) me\b/i.test(raw));
     const ambient=!priorityPartnerRequest&&!continuationTurn&&!returnGreetingTurn&&!elsewhere&&!addressed&&!modeCommand&&!exactSecret&&!testRequest&&!secretContinuation&&!testing.developer&&!testing.secret&&ambientEligible(raw||(visionEnabled&&partnerTurn&&imageAttachmentInfo(m).images.length?'[shared a picture]':''),m.channelId,Date.now(),Math.random,speakerId,referenced?messageSpeakerId(referenced):'',Boolean(m.mentions?.users?.has(verifiedPartnerId)));
     if(!priorityPartnerRequest&&!continuationTurn&&!returnGreetingTurn&&!addressed&&!modeCommand&&!exactSecret&&!testRequest&&!secretContinuation&&!ambient)return;
     if(modeCommand){
@@ -1609,7 +1651,7 @@ client.on(Events.MessageCreate, async m => {
         }catch(error){
           if(!canSend())return;
           console.warn('[VOICE] Delivery failed: '+safeError(error.name));
-          await replyIfFresh((control.kind?'Recording failed to send. ':'')+answer.primary);
+          await replyIfFresh((answer.voiceExplicit?'Recording didn’t go through. ':'')+answer.primary);
           completeReturn(activeReturn);
         }
         return;
